@@ -78,6 +78,10 @@ pub enum ErrorKind {
     },
     /// Bad command-line input.
     Cli(String),
+    /// The result of `--config-check` on a configuration that does not load:
+    /// the errors as the JSON array [`ConfigError::to_json`] returns.
+    #[cfg(feature = "inspect")]
+    Check(String),
     /// The user asked for the help text.
     Help(String),
     /// Several independent errors.
@@ -285,6 +289,12 @@ impl ConfigError {
         if self.fmt_path(f)? {
             f.write_str(": ")?;
         }
+        self.fmt_kind(f)?;
+        self.fmt_origin(f)
+    }
+
+    /// The message of a leaf error, without path or origin.
+    fn fmt_kind(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match &self.0.kind {
             ErrorKind::Missing => f.write_str("missing value")?,
             ErrorKind::Mismatch { expected, found } => {
@@ -295,6 +305,8 @@ impl ConfigError {
                 f.write_char('"')?;
             },
             ErrorKind::Invalid(message) | ErrorKind::Cli(message) => f.write_str(message)?,
+            #[cfg(feature = "inspect")]
+            ErrorKind::Check(text) => f.write_str(text)?,
             ErrorKind::UnknownKey { suggestion } => {
                 f.write_str("unknown key")?;
                 if let Some(suggestion) = suggestion {
@@ -333,6 +345,10 @@ impl ConfigError {
             },
             ErrorKind::Help(_) | ErrorKind::Multiple(_) => {},
         }
+        Ok(())
+    }
+
+    fn fmt_origin(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if let Some(origin) = &self.0.origin {
             f.write_str(" (")?;
             f.write_str(origin.source())?;
@@ -345,6 +361,29 @@ impl ConfigError {
             f.write_char(')')?;
         }
         Ok(())
+    }
+
+    /// The text `Display` gives for this leaf error, without the path prefix
+    /// and the origin suffix.
+    #[cfg(feature = "inspect")]
+    pub(crate) fn message(&self) -> String {
+        struct Message<'a>(&'a ConfigError);
+        impl Display for Message<'_> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                self.0.fmt_kind(f)
+            }
+        }
+        Message(self).to_string()
+    }
+
+    /// The innermost path segment when it is a table key: the offending key of
+    /// an unknown-key error.
+    #[cfg(feature = "inspect")]
+    pub(crate) fn last_key(&self) -> Option<&str> {
+        match self.0.path.first() {
+            Some(PathSegment::Key(key)) => Some(key),
+            _ => None,
+        }
     }
 
     /// Write the dotted path; whether anything was written.

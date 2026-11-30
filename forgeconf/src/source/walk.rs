@@ -143,7 +143,7 @@ fn is_scalar(shape: Shape) -> bool {
 
 /// Append `text` upper-cased, every character that is not ASCII alphanumeric
 /// replaced by `_`.
-fn push_mapped(out: &mut String, text: &str) {
+pub(crate) fn push_mapped(out: &mut String, text: &str) {
     for c in text.chars() {
         out.push(if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' });
     }

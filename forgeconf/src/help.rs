@@ -24,6 +24,15 @@ pub(crate) fn render_help(program: &str, shape: Shape) -> String {
         .filter(|leaf| !leaf.field.is_skip_cli())
         .map(|leaf| (left_column(leaf), description(leaf)))
         .collect();
+    #[cfg(feature = "inspect")]
+    rows.extend(
+        [
+            ("      --config-schema", "Print the configuration schema as JSON"),
+            ("      --config-explain", "Print where every setting comes from, as JSON"),
+            ("      --config-check", "Validate the configuration and print errors as JSON"),
+        ]
+        .map(|(left, desc)| (left.to_owned(), desc.to_owned())),
+    );
     rows.push(("  -h, --help".to_owned(), "Print help".to_owned()));
 
     let width = rows

@@ -135,6 +135,8 @@ pub use forgeconf_macros::Config;
 pub use forgeconf_macros::ToNode;
 pub use format::{FileFormat, from_str, parse_str};
 pub use from_node::FromNode;
+#[cfg(feature = "inspect")]
+pub use inspect::{json_schema, schema};
 pub use loader::{Config, Loader};
 pub use node::{ConfigNode, Table, Value};
 pub use origin::Origin;

@@ -220,6 +220,20 @@ fn help_of<T: Config>(args: &[&str]) -> String {
 
 #[test]
 fn help_lists_every_flag() {
+    #[cfg(feature = "inspect")]
+    let expected = "\
+Usage: app [OPTIONS]
+
+Small demo.
+
+Options:
+  -p, --port <u16>      Port to listen on [default: 8080] [env: APP_PORT]
+      --verbose         Enable verbose output [default: false] [env: APP_VERBOSE]
+      --config-schema   Print the configuration schema as JSON
+      --config-explain  Print where every setting comes from, as JSON
+      --config-check    Validate the configuration and print errors as JSON
+  -h, --help            Print help";
+    #[cfg(not(feature = "inspect"))]
     let expected = "\
 Usage: app [OPTIONS]
 
@@ -266,6 +280,22 @@ struct Wide {
 
 #[test]
 fn help_formats_labels_wrapping_and_markers() {
+    #[cfg(feature = "inspect")]
+    let expected = "\
+Usage: app [OPTIONS]
+
+Options:
+      --token <string>            Secret token
+      --level <Low|High>
+      --names <string>...         Names to greet
+      --knob <u8>                 Old knob [default: 1] [deprecated]
+      --a-very-long-flag-name-for-testing
+                                  Shown on its own line because the flag is long [default: false]
+      --config-schema             Print the configuration schema as JSON
+      --config-explain            Print where every setting comes from, as JSON
+      --config-check              Validate the configuration and print errors as JSON
+  -h, --help                      Print help";
+    #[cfg(not(feature = "inspect"))]
     let expected = "\
 Usage: app [OPTIONS]
 

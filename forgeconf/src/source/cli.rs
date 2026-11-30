@@ -22,8 +22,23 @@ pub(crate) fn long_name(leaf: &Leaf) -> String {
     }
 }
 
+/// A generated flag whose answer needs the whole loader: `--config-explain`.
+#[cfg(feature = "inspect")]
+pub(crate) enum Meta {
+    /// `--config-explain`.
+    Explain,
+}
+
 /// Parse `args` (program name first) into a node tree shaped like `shape`.
-pub(crate) fn cli_node(shape: Shape, args: &[OsString]) -> Result<ConfigNode, ConfigError> {
+///
+/// With `inspect`, `--config-schema` yields a [`Help`](ErrorKind::Help) error
+/// carrying the schema, `--config-explain` is reported through `meta`, and
+/// `--config-check` is accepted here and handled by the loader.
+pub(crate) fn cli_node(
+    shape: Shape,
+    args: &[OsString],
+    #[cfg(feature = "inspect")] meta: &mut Option<Meta>,
+) -> Result<ConfigNode, ConfigError> {
     let leaves = leaves(shape)
         .into_iter()
         .filter(|leaf| !leaf.field.is_skip_cli())
@@ -56,6 +71,22 @@ pub(crate) fn cli_node(shape: Shape, args: &[OsString]) -> Result<ConfigNode, Co
             match longs.iter().position(|candidate| candidate == name) {
                 Some(index) => (index, inline.map(Text::from), format!("--{name}")),
                 None => {
+                    #[cfg(feature = "inspect")]
+                    if inline.is_none() {
+                        match name {
+                            "config-schema" => {
+                                return Err(ConfigError::new(ErrorKind::Help(
+                                    crate::inspect::schema_of(shape),
+                                )));
+                            },
+                            "config-explain" => {
+                                *meta = Some(Meta::Explain);
+                                continue;
+                            },
+                            "config-check" => continue,
+                            _ => {},
+                        }
+                    }
                     let negated = match inline {
                         None => name.strip_prefix("no-"),
                         Some(_) => None,

@@ -5,7 +5,11 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use crate::__private::collect_deprecations;
+#[cfg(all(feature = "cli", feature = "inspect"))]
+use crate::ErrorKind;
 use crate::merge::merge;
+#[cfg(all(feature = "cli", feature = "inspect"))]
+use crate::source::cli::Meta;
 #[cfg(feature = "cli")]
 use crate::source::cli::cli_node;
 use crate::source::env::env_node;
@@ -45,6 +49,10 @@ pub struct Loader<T> {
     dotenv: Option<PathBuf>,
     #[cfg(feature = "cli")]
     cli_args: Option<Vec<OsString>>,
+    #[cfg(feature = "inspect")]
+    warn_unknown_env: bool,
+    #[cfg(feature = "secrets")]
+    secret_refs: bool,
 }
 
 impl<T: FromNode> Loader<T> {
@@ -62,6 +70,10 @@ impl<T: FromNode> Loader<T> {
             dotenv: None,
             #[cfg(feature = "cli")]
             cli_args: None,
+            #[cfg(feature = "inspect")]
+            warn_unknown_env: false,
+            #[cfg(feature = "secrets")]
+            secret_refs: false,
         }
     }
 
@@ -110,14 +122,23 @@ impl<T: FromNode> Loader<T> {
     /// The first source error, or the conversion errors of `T` (all of them
     /// at once when several fields fail).
     pub fn load(&self) -> Result<T, ConfigError> {
+        #[cfg(all(feature = "cli", feature = "inspect"))]
+        if self.check_requested() {
+            return Err(self.check());
+        }
         let mut layers = Vec::with_capacity(self.sources.len());
         for source in &self.sources {
             layers.push((source.priority(), source.load()?));
         }
         layers.push((ENV_PRIORITY, self.env_layer()?));
+        #[cfg(all(feature = "cli", feature = "inspect"))]
+        let mut meta = None;
         #[cfg(feature = "cli")]
         if let Some(args) = &self.cli_args {
+            #[cfg(not(feature = "inspect"))]
             layers.push((250, cli_node(T::shape(), args)?));
+            #[cfg(feature = "inspect")]
+            layers.push((250, cli_node(T::shape(), args, &mut meta)?));
         }
         // Stable: equal priorities keep insertion order, later wins.
         layers.sort_by_key(|(priority, _)| *priority);
@@ -126,13 +147,28 @@ impl<T: FromNode> Loader<T> {
         for (_, node) in layers {
             merge(&mut merged, node);
         }
+        #[cfg(all(feature = "cli", feature = "inspect"))]
+        if matches!(meta, Some(Meta::Explain)) {
+            return Err(ConfigError::new(ErrorKind::Help(crate::inspect::explain(
+                T::shape(),
+                &merged,
+            ))));
+        }
 
         let mut warnings = Vec::new();
         collect_deprecations(&merged, T::shape(), &mut warnings);
         for warning in &warnings {
             (self.on_warning)(warning);
         }
+        #[cfg(feature = "inspect")]
+        if self.warn_unknown_env {
+            crate::inspect::warn_unknown_env(T::shape(), self.env_vars.as_ref(), &*self.on_warning);
+        }
 
+        #[cfg(feature = "secrets")]
+        if self.secret_refs {
+            self.resolve_secrets(&mut merged)?;
+        }
         T::from_node_owned(merged)
     }
 }
@@ -172,6 +208,11 @@ impl<T: FromNode> Loader<T> {
             Err(err) if err.is_help() => {
                 println!("{err}");
                 std::process::exit(0);
+            },
+            #[cfg(feature = "inspect")]
+            Err(err) if matches!(err.kind(), ErrorKind::Check(_)) => {
+                println!("{err}");
+                std::process::exit(2);
             },
             Err(err) => {
                 eprintln!("error: {err}");
@@ -228,6 +269,135 @@ impl<T: FromNode> Loader<T> {
     #[cfg_attr(not(feature = "watch"), allow(dead_code, reason = "read by Loader::watch"))]
     pub(crate) fn dotenv_path(&self) -> Option<&Path> {
         self.dotenv.as_deref()
+    }
+}
+
+#[cfg(feature = "inspect")]
+impl<T: FromNode> Loader<T> {
+    /// Report, through [`on_warning`](Loader::on_warning), every environment
+    /// variable that starts with the type's `env_prefix` but names no field,
+    /// with the closest known name when one is similar. The variables come
+    /// from [`env_vars`](Loader::env_vars) when given, else the process
+    /// environment, and are scanned once per [`load`](Loader::load), only when
+    /// this is enabled. Dotenv values are not scanned.
+    #[must_use]
+    pub fn warn_unknown_env(mut self) -> Self {
+        self.warn_unknown_env = true;
+        self
+    }
+
+    /// A JSON array describing the effective configuration, one entry per
+    /// leaf field in declaration order.
+    ///
+    /// Every entry has `path`, `value` (text, or the compact JSON of a list or
+    /// map), `source` (the origin's source: a file path, `env:VAR`,
+    /// `cli:--flag`; `default` when no source set the key and a default
+    /// applies; `unset` otherwise) and, when the source has a position,
+    /// `line` and `column`. A `sensitive` field at any depth has a `null`
+    /// value and `"redacted": true`. A default that is a source expression
+    /// rather than a literal shows as `"value": null` with a `default_expr`
+    /// entry. The merged tree is never converted into
+    /// `T`, so this works on a configuration that does not load.
+    ///
+    /// # Errors
+    /// The first source error, as [`load`](Loader::load) reports it.
+    pub fn explain(&self) -> Result<String, ConfigError> {
+        Ok(crate::inspect::explain(T::shape(), &self.merged_tree()?))
+    }
+
+    /// The merged tree [`load`](Loader::load) builds, before conversion.
+    fn merged_tree(&self) -> Result<ConfigNode, ConfigError> {
+        let mut layers = Vec::with_capacity(self.sources.len());
+        for source in &self.sources {
+            layers.push((source.priority(), source.load()?));
+        }
+        layers.push((ENV_PRIORITY, self.env_layer()?));
+        #[cfg(feature = "cli")]
+        if let Some(args) = &self.cli_args {
+            layers.push((250, cli_node(T::shape(), args, &mut None)?));
+        }
+        layers.sort_by_key(|(priority, _)| *priority);
+
+        let mut merged = ConfigNode::table(Table::new());
+        for (_, node) in layers {
+            merge(&mut merged, node);
+        }
+        Ok(merged)
+    }
+}
+
+#[cfg(all(feature = "cli", feature = "inspect"))]
+impl<T: FromNode> Loader<T> {
+    /// Whether the arguments carry `--config-check`, which reports every
+    /// failure of the whole load as JSON.
+    fn check_requested(&self) -> bool {
+        let flag = "--config-check";
+        let args = self.cli_args.as_deref().unwrap_or_default();
+        args.iter().skip(1).any(|arg| arg == flag)
+    }
+
+    /// The outcome of `--config-check`: `[]` as a help text when the
+    /// configuration loads, else every failure as a JSON array. It merges
+    /// and converts on its own path so `load` keeps a single body.
+    fn check(&self) -> ConfigError {
+        let loaded = self.merged_tree().and_then(|merged| {
+            #[cfg(feature = "secrets")]
+            let merged = {
+                let mut merged = merged;
+                if self.secret_refs {
+                    self.resolve_secrets(&mut merged)?;
+                }
+                merged
+            };
+            T::from_node_owned(merged)
+        });
+        match loaded {
+            Ok(_) => ConfigError::new(ErrorKind::Help("[]".to_owned())),
+            Err(err) if err.is_help() => err,
+            Err(err) => ConfigError::new(ErrorKind::Check(err.to_json())),
+        }
+    }
+}
+
+#[cfg(feature = "secrets")]
+impl<T: FromNode> Loader<T> {
+    /// Resolve secret references in `sensitive` fields after merging and
+    /// before conversion.
+    ///
+    /// Every scalar under a `sensitive` field whose text is `env:NAME` or
+    /// `file:PATH` is replaced by the variable's value or the file's
+    /// contents, with one trailing newline removed. Variables come from the
+    /// same source the environment layer reads: [`env_vars`](Loader::env_vars)
+    /// or the process environment, then the dotenv file. An absolute `PATH`
+    /// is used as is. A relative `PATH` resolves against the directory of the
+    /// config file that set the value, taken from the value's origin; values
+    /// from the environment or the command line resolve against the working
+    /// directory. An unset variable or unreadable file is an error at the key
+    /// path whose message names the reference and never a secret value.
+    /// Fields that are not `sensitive` are never resolved. `PATH` must be a
+    /// regular file of at most 1 MiB.
+    #[must_use]
+    pub fn secret_refs(mut self) -> Self {
+        self.secret_refs = true;
+        self
+    }
+
+    fn resolve_secrets(&self, merged: &mut ConfigNode) -> Result<(), ConfigError> {
+        #[cfg(feature = "dotenv")]
+        let fallback = match &self.dotenv {
+            Some(path) => crate::source::dotenv::load(path)?,
+            None => BTreeMap::new(),
+        };
+        #[cfg(not(feature = "dotenv"))]
+        let fallback = BTreeMap::<String, String>::new();
+
+        crate::secret::resolve(merged, T::shape(), &|name| {
+            let primary = match &self.env_vars {
+                Some(vars) => vars.get(name).cloned().map(Ok),
+                None => std::env::var_os(name).map(OsString::into_string),
+            };
+            primary.or_else(|| fallback.get(name).cloned().map(Ok))
+        })
     }
 }
 
