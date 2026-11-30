@@ -452,16 +452,9 @@ impl fmt::Debug for ConfigError {
     }
 }
 
-impl std::error::Error for ConfigError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match &self.0.kind {
-            ErrorKind::Io { source, .. } => Some(source),
-            #[cfg(feature = "write")]
-            ErrorKind::Write { source, .. } => Some(source),
-            _ => None,
-        }
-    }
-}
+// `Io` and `Write` already print their cause, so it is not also a `source`:
+// chain printers such as `{:#}` would show it twice. It stays on `ErrorKind`.
+impl std::error::Error for ConfigError {}
 
 /// A non-fatal finding, such as a deprecated key that is still in use.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -588,8 +581,31 @@ mod test {
             source: io::Error::new(io::ErrorKind::NotFound, "no such file"),
         });
         assert_eq!(err.to_string(), "cannot read /etc/app.toml: no such file");
-        assert_eq!(err.source().map(ToString::to_string).as_deref(), Some("no such file"));
+        assert!(err.source().is_none());
         assert!(ConfigError::missing().source().is_none());
+    }
+
+    #[test]
+    fn io_cause_appears_once_in_the_chain() {
+        fn chain(err: &dyn std::error::Error) -> String {
+            let mut text = err.to_string();
+            let mut next = err.source();
+            while let Some(cause) = next {
+                text.push_str(": ");
+                text.push_str(&cause.to_string());
+                next = cause.source();
+            }
+            text
+        }
+        let io = || io::Error::new(io::ErrorKind::NotFound, "no such file");
+        let read = ConfigError::new(ErrorKind::Io { path: PathBuf::from("/x"), source: io() });
+        assert_eq!(chain(&read), "cannot read /x: no such file");
+        #[cfg(feature = "write")]
+        {
+            let write =
+                ConfigError::new(ErrorKind::Write { path: PathBuf::from("/x"), source: io() });
+            assert_eq!(chain(&write), "cannot write /x: no such file");
+        }
     }
 
     #[test]
