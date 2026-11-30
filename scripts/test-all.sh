@@ -31,8 +31,10 @@ step_msrv() {
 
 step_features() {
   # -D warnings: every feature combination must also build without dead code.
+  # Depth 2 tests every single feature and every pair; `check` covers all of
+  # them together. The full powerset of nine features is 640 runs.
   RUSTFLAGS="-D warnings" CARGO_TARGET_DIR=target/hack \
-    cargo hack test -p forgeconf --feature-powerset --locked
+    cargo hack test -p forgeconf --feature-powerset --depth 2 --locked
 }
 
 step_conformance() {
