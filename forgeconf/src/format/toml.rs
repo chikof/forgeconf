@@ -640,7 +640,7 @@ fn parse_value(c: &mut Cursor<'_>) -> Result<ConfigNode, ConfigError> {
             } else {
                 cow_text(basic_string(c)?)
             };
-            ConfigNode::scalar(text)
+            ConfigNode::str_scalar(text)
         },
         Some(b'\'') => {
             let text = if c.rest().starts_with("'''") {
@@ -648,7 +648,7 @@ fn parse_value(c: &mut Cursor<'_>) -> Result<ConfigNode, ConfigError> {
             } else {
                 cow_text(literal_string(c)?)
             };
-            ConfigNode::scalar(text)
+            ConfigNode::str_scalar(text)
         },
         Some(b'[') => parse_array(c)?,
         Some(b'{') => parse_inline_table(c)?,
@@ -736,7 +736,7 @@ fn parse_scalar(c: &mut Cursor<'_>) -> Result<ConfigNode, ConfigError> {
         return Err(error_at(&origin, "expected a value"));
     }
     scalar_text(text)
-        .map(ConfigNode::scalar)
+        .map(ConfigNode::bare_scalar)
         .map_err(|message| error_at(&origin, message))
 }
 
@@ -1153,7 +1153,7 @@ fn valid_offset(b: &[u8]) -> bool {
 }
 
 /// Lexical validation of the four TOML date-time forms.
-fn valid_datetime(b: &[u8]) -> bool {
+pub(crate) fn valid_datetime(b: &[u8]) -> bool {
     if b.get(2) == Some(&b':') {
         return time_len(b) == Some(b.len());
     }

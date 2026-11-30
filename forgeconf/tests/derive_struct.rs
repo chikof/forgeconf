@@ -560,3 +560,80 @@ fn file_load_reports_syntax_type_and_unknown_keys_with_file_origins() {
         )
     );
 }
+
+#[derive(Config, Debug, PartialEq)]
+struct Provider {
+    #[config(default = "x")]
+    model: String,
+}
+
+#[derive(Config, Debug, PartialEq)]
+struct Settings {
+    provider: Provider,
+}
+
+#[test]
+fn an_absent_table_of_defaults_loads_from_an_empty_one() {
+    assert_eq!(
+        load::<Settings>("").unwrap(),
+        Settings { provider: Provider { model: "x".into() } }
+    );
+    assert_eq!(
+        load::<Settings>("[provider]\nmodel = \"y\"\n")
+            .unwrap()
+            .provider
+            .model,
+        "y"
+    );
+}
+
+#[test]
+fn an_absent_table_that_cannot_load_stays_missing() {
+    #[derive(Config, Debug)]
+    struct Needs {
+        #[allow(dead_code)]
+        key: String,
+    }
+    #[derive(Config, Debug)]
+    struct Outer {
+        #[allow(dead_code)]
+        needs: Needs,
+    }
+    assert_eq!(message::<Outer>(""), "needs: missing value (<string>:1:1)");
+
+    #[derive(Config, Debug)]
+    struct Checked {
+        #[config(default = 5, validate = validators::range(10..=20))]
+        #[allow(dead_code)]
+        level: u8,
+    }
+    #[derive(Config, Debug)]
+    struct Holder {
+        #[allow(dead_code)]
+        checked: Checked,
+    }
+    assert_eq!(message::<Holder>(""), "checked: missing value (<string>:1:1)");
+}
+
+#[test]
+fn an_absent_optional_table_stays_none_and_strict_tables_still_load() {
+    #[derive(Config, Debug)]
+    struct Maybe {
+        provider: Option<Provider>,
+    }
+    assert!(load::<Maybe>("").unwrap().provider.is_none());
+
+    #[derive(Config, Debug, PartialEq)]
+    #[config(deny_unknown_fields)]
+    struct Strict {
+        #[config(default = 1)]
+        n: u8,
+    }
+    #[derive(Config, Debug, PartialEq)]
+    struct Holder {
+        strict: Strict,
+        #[config(flatten)]
+        flat: Strict,
+    }
+    assert_eq!(load::<Holder>("").unwrap().strict, Strict { n: 1 });
+}

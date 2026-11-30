@@ -139,7 +139,11 @@ fn schema_entries_cover_the_field_metadata() {
         r#""guarded":true"#,
         r#""deprecated":"use mode""#,
         r#""aliases":["nm"],"renamed_from":["old_name"]"#,
-        r#""default_expr":"Duration::from_secs(5)""#,
+        if cfg!(feature = "write") {
+            r#""path":"timeout","type":"duration","required":false,"default":"5s""#
+        } else {
+            r#""default_expr":"Duration::from_secs(5)""#
+        },
         r#""validate":["len(1..=8)","non_empty()"]"#,
         r#""validate":["even"]"#,
     ] {
@@ -623,12 +627,34 @@ fn explain_matches_insensitive_keys_for_sources_and_masks() {
     }
 }
 
+/// Converts from a node but has no `ToNode`, so its default stays source text.
+#[derive(Debug)]
+struct Opaque(String);
+
+impl Opaque {
+    fn new() -> Self {
+        Self("x".into())
+    }
+}
+
+impl FromNode for Opaque {
+    fn from_node(node: &forgeconf::ConfigNode) -> Result<Self, ConfigError> {
+        String::from_node(node).map(Self)
+    }
+
+    fn shape() -> forgeconf::Shape {
+        forgeconf::Shape::Scalar("string")
+    }
+}
+
 #[derive(Config)]
 struct Dirs {
     #[config(default = std::env::temp_dir())]
     dir: PathBuf,
     #[config(default = "x")]
     lit: String,
+    #[config(default = Opaque::new())]
+    opaque: Opaque,
 }
 
 #[test]
@@ -637,15 +663,25 @@ fn explain_reports_a_default_expression_as_one_not_a_value() {
         .env_vars([("UNRELATED", "1")])
         .explain()
         .unwrap();
+    let dir = if cfg!(feature = "write") {
+        let shown = std::env::temp_dir();
+        format!(r#"{{"path":"dir","value":"{}","source":"default"}},"#, shown.display())
+    } else {
+        r#"{"path":"dir","value":null,"default_expr":"std::env::temp_dir()","source":"default"},"#
+            .to_owned()
+    };
     assert_eq!(
         out,
-        concat!(
+        [
             "[\n",
-            r#"{"path":"dir","value":null,"default_expr":"std::env::temp_dir()","source":"default"},"#,
+            &dir,
             "\n",
-            r#"{"path":"lit","value":"x","source":"default"}"#,
+            r#"{"path":"lit","value":"x","source":"default"},"#,
+            "\n",
+            r#"{"path":"opaque","value":null,"default_expr":"Opaque::new()","source":"default"}"#,
             "\n]",
-        )
+        ]
+        .concat()
     );
 }
 
@@ -709,4 +745,98 @@ fn derived_validator_text_feeds_the_schema_exactly() {
         "{}",
         schema::<Ranged>()
     );
+}
+
+#[derive(Config, Debug)]
+struct Wrapper {
+    limits: Limits,
+    backend: Backend,
+}
+
+#[test]
+fn a_table_of_defaults_is_not_required_in_the_schemas() {
+    let text = schema::<Wrapper>();
+    assert!(text.contains(r#"{"path":"limits","type":"table","required":false}"#), "{text}");
+    assert!(text.contains(r#"{"path":"backend","type":"table","required":true}"#), "{text}");
+    let text = json_schema::<Wrapper>();
+    assert!(text.ends_with(r#""required":["backend"]}"#), "{text}");
+}
+
+#[derive(Config)]
+struct Timed {
+    #[config(default = Duration::from_secs(120))]
+    timeout: Duration,
+    #[config(default = vec![1_u8, 2])]
+    ids: Vec<u8>,
+    #[config(sensitive, default = Duration::from_secs(1))]
+    secret: Duration,
+    #[config(default = Opaque::new())]
+    opaque: Opaque,
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn a_default_expression_with_a_value_shows_as_that_value() {
+    let text = schema::<Timed>();
+    for needle in [
+        r#"{"path":"timeout","type":"duration","required":false,"default":"120s""#,
+        r#"{"path":"ids","type":"list","required":false,"default":[1, 2]"#,
+        r#"{"path":"opaque","type":"string","required":false,"default_expr":"Opaque::new()""#,
+    ] {
+        assert!(text.contains(needle), "{needle} missing in {text}");
+    }
+    assert!(!text.contains("Duration::from_secs(1)"), "{text}");
+    let text = json_schema::<Timed>();
+    for needle in [
+        r#""timeout":{"type":"string","default":"120s"}"#,
+        r#""ids":{"type":"array","items":{"type":"integer"},"default":[1, 2]}"#,
+    ] {
+        assert!(text.contains(needle), "{needle} missing in {text}");
+    }
+    let out = Timed::loader()
+        .env_vars([("UNRELATED", "1")])
+        .explain()
+        .unwrap();
+    assert!(out.contains(r#"{"path":"timeout","value":"120s","source":"default"}"#), "{out}");
+    assert!(out.contains(r#"{"path":"ids","value":"[1, 2]","source":"default"}"#), "{out}");
+    assert!(
+        out.contains(r#"{"path":"secret","value":null,"redacted":true,"source":"default"}"#),
+        "{out}"
+    );
+}
+
+#[cfg(not(feature = "write"))]
+#[test]
+fn a_default_expression_stays_source_text_without_write() {
+    let text = schema::<Timed>();
+    assert!(text.contains(r#""default_expr":"Duration::from_secs(120)""#), "{text}");
+    let text = json_schema::<Timed>();
+    assert!(text.contains(r#""timeout":{"type":"string"}"#), "{text}");
+}
+
+static EVALUATED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn counted() -> String {
+    EVALUATED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    "k".to_owned()
+}
+
+#[derive(Config)]
+struct Counted {
+    #[config(sensitive, default = counted())]
+    key: String,
+}
+
+#[test]
+fn describing_a_sensitive_field_never_evaluates_its_default() {
+    let out = Counted::loader()
+        .env_vars([("UNRELATED", "1")])
+        .explain()
+        .unwrap();
+    assert!(
+        out.contains(r#"{"path":"key","value":null,"redacted":true,"source":"default"}"#),
+        "{out}"
+    );
+    let _ = (schema::<Counted>(), json_schema::<Counted>());
+    assert_eq!(EVALUATED.load(std::sync::atomic::Ordering::SeqCst), 0);
 }

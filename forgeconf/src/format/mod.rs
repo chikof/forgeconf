@@ -8,6 +8,8 @@ mod cursor;
 mod json;
 #[cfg(feature = "toml")]
 mod toml;
+#[cfg(all(feature = "toml", feature = "write"))]
+pub(crate) use toml::valid_datetime;
 #[cfg(feature = "yaml")]
 mod yaml;
 

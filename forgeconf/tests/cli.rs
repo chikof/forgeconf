@@ -228,7 +228,8 @@ Small demo.
 
 Options:
   -p, --port <u16>      Port to listen on [default: 8080] [env: APP_PORT]
-      --verbose         Enable verbose output [default: false] [env: APP_VERBOSE]
+      --verbose         Enable verbose output [default: false] [negate: --no-verbose] [env: \
+                    APP_VERBOSE]
       --config-schema   Print the configuration schema as JSON
       --config-explain  Print where every setting comes from, as JSON
       --config-check    Validate the configuration and print errors as JSON
@@ -241,7 +242,8 @@ Small demo.
 
 Options:
   -p, --port <u16>  Port to listen on [default: 8080] [env: APP_PORT]
-      --verbose     Enable verbose output [default: false] [env: APP_VERBOSE]
+      --verbose     Enable verbose output [default: false] [negate: --no-verbose] [env: \
+                    APP_VERBOSE]
   -h, --help        Print help";
     assert_eq!(help_of::<Small>(&["app", "--help"]), expected);
     assert_eq!(help_of::<Small>(&["/usr/bin/app", "-h"]), expected);
@@ -290,7 +292,8 @@ Options:
       --names <string>...         Names to greet
       --knob <u8>                 Old knob [default: 1] [deprecated]
       --a-very-long-flag-name-for-testing
-                                  Shown on its own line because the flag is long [default: false]
+                                  Shown on its own line because the flag is long [default: false] \
+                    [negate: --no-a-very-long-flag-name-for-testing]
       --config-schema             Print the configuration schema as JSON
       --config-explain            Print where every setting comes from, as JSON
       --config-check              Validate the configuration and print errors as JSON
@@ -305,9 +308,67 @@ Options:
       --names <string>...         Names to greet
       --knob <u8>                 Old knob [default: 1] [deprecated]
       --a-very-long-flag-name-for-testing
-                                  Shown on its own line because the flag is long [default: false]
+                                  Shown on its own line because the flag is long [default: false] \
+                    [negate: --no-a-very-long-flag-name-for-testing]
   -h, --help                      Print help";
     assert_eq!(help_of::<Wide>(&["app", "--help"]), expected);
+}
+
+#[allow(dead_code, reason = "only the generated help and flags are checked")]
+#[derive(Config)]
+struct Negation {
+    #[config(short = 's', default = false)]
+    shell: bool,
+    #[config(default = false)]
+    color: bool,
+    #[config(flag = "no-color", default = false)]
+    plain: bool,
+    #[config(default)]
+    maybe: Option<bool>,
+    #[config(default = 1)]
+    count: u8,
+}
+
+#[test]
+fn help_shows_the_negated_form_only_where_it_is_accepted() {
+    let help = help_of::<Negation>(&["app", "--help"]);
+    let negated: Vec<(&str, bool)> = help
+        .lines()
+        .skip_while(|line| *line != "Options:")
+        .skip(1)
+        .filter(|line| !line.contains("--config-"))
+        .map(|line| {
+            let flag = line
+                .split("  ")
+                .find(|part| !part.is_empty())
+                .unwrap_or("")
+                .trim();
+            let long = flag.rsplit("--").next().unwrap_or("");
+            (flag, line.contains(&format!("[negate: --no-{long}]")))
+        })
+        .collect();
+    // `color` is not negatable: `--no-color` is a flag of its own.
+    let wanted = [
+        ("-s, --shell", true),
+        ("--color", false),
+        ("--no-color", true),
+        ("--maybe", true),
+        ("--count <u8>", false),
+        ("-h, --help", false),
+    ];
+    assert_eq!(negated, wanted, "{help}");
+
+    let parsed = Negation::loader()
+        .cli_args(["app", "--shell", "--no-shell", "--no-color", "--no-maybe"])
+        .load()
+        .unwrap();
+    assert!(!parsed.shell && parsed.plain && !parsed.color);
+    assert_eq!(parsed.maybe, Some(false));
+    let parsed = Negation::loader()
+        .cli_args(["app", "--no-no-color"])
+        .load()
+        .unwrap();
+    assert!(!parsed.plain);
 }
 
 #[test]
@@ -323,5 +384,73 @@ fn help_wins_over_later_flags_only_when_first() {
 impl Default for Server {
     fn default() -> Self {
         Server { max_conn: 10 }
+    }
+}
+
+#[test]
+fn help_shows_the_first_argument_after_usage() {
+    let help = help_of::<Small>(&["app run [PROMPT]", "-h"]);
+    assert!(help.starts_with("Usage: app run [PROMPT] [OPTIONS]\n"), "{help}");
+}
+
+#[allow(dead_code, reason = "only the generated help is checked")]
+#[derive(Config)]
+struct Timed {
+    #[config(default = std::time::Duration::from_secs(120))]
+    timeout: std::time::Duration,
+    #[config(default = Level::Low)]
+    level: Level,
+}
+
+#[test]
+fn help_shows_the_value_of_a_default_expression_when_it_has_one() {
+    let help = help_of::<Timed>(&["app", "--help"]);
+    let timeout = help
+        .lines()
+        .find(|line| line.contains("--timeout"))
+        .unwrap();
+    let level = help.lines().find(|line| line.contains("--level")).unwrap();
+    if cfg!(feature = "write") {
+        assert!(timeout.ends_with("[default: 120s]"), "{timeout}");
+    } else {
+        assert!(timeout.ends_with("[default: std::time::Duration::from_secs(120)]"), "{timeout}");
+    }
+    assert!(level.ends_with("[default: Level::Low]"), "{level}");
+}
+
+fn make_key() -> String {
+    "s3cr3t-from-fn".to_owned()
+}
+
+#[allow(dead_code, reason = "only the generated help is checked")]
+#[derive(Config)]
+struct Keys {
+    #[config(default = make_key())]
+    key: String,
+    #[config(default = "lit-secret")]
+    lit: String,
+}
+
+#[allow(dead_code, reason = "only the generated help is checked")]
+#[derive(Config)]
+struct Sealed {
+    #[config(sensitive)]
+    inner: Keys,
+}
+
+#[allow(dead_code, reason = "only the generated help is checked")]
+#[derive(Config)]
+struct SealedFlat {
+    #[config(sensitive, flatten)]
+    inner: Keys,
+}
+
+#[test]
+fn help_shows_no_default_below_a_sensitive_table() {
+    for help in [help_of::<Sealed>(&["app", "--help"]), help_of::<SealedFlat>(&["app", "--help"])] {
+        assert!(help.contains("<string>"), "{help}");
+        for leaked in ["s3cr3t", "lit-secret", "make_key"] {
+            assert!(!help.contains(leaked), "{leaked} leaked in {help}");
+        }
     }
 }

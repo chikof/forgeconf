@@ -74,10 +74,10 @@ fn parse_value(c: &mut Cursor<'_>, doc: &mut Doc<'_>) -> Result<ConfigNode, Conf
             c.leave();
             node?
         },
-        Some(b'"') => ConfigNode::scalar(parse_string(c)?),
-        Some(b'-' | b'0'..=b'9') => ConfigNode::scalar(parse_number(c)?),
-        Some(b't') if c.eat("true") => ConfigNode::scalar("true"),
-        Some(b'f') if c.eat("false") => ConfigNode::scalar("false"),
+        Some(b'"') => ConfigNode::str_scalar(parse_string(c)?),
+        Some(b'-' | b'0'..=b'9') => ConfigNode::bare_scalar(parse_number(c)?),
+        Some(b't') if c.eat("true") => ConfigNode::bare_scalar("true"),
+        Some(b'f') if c.eat("false") => ConfigNode::bare_scalar("false"),
         Some(b'n') if c.eat("null") => ConfigNode::null(),
         Some(_) => return Err(unexpected(c, "a value")),
         None => return Err(c.error(FORMAT, "unexpected end of input, expected a value")),

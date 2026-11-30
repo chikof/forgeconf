@@ -334,6 +334,37 @@ pub fn put_flat(table: &mut Table, node: ConfigNode) {
     }
 }
 
+/// Holds a default value so derive output can ask whether it converts to a
+/// node, picking [`ViaToNode`] when the type is [`ToNode`](crate::ToNode) and
+/// [`ViaNone`] when it is not.
+#[allow(clippy::exhaustive_structs, reason = "built directly by derive output")]
+pub struct Probe<'a, T>(pub &'a T);
+
+/// Chosen first by method resolution: the type converts to a node.
+pub trait ViaToNode {
+    /// The default as a node.
+    fn node(&self) -> Option<ConfigNode>;
+}
+
+#[cfg(feature = "write")]
+impl<T: crate::ToNode> ViaToNode for Probe<'_, T> {
+    fn node(&self) -> Option<ConfigNode> {
+        Some(self.0.to_node())
+    }
+}
+
+/// The fallback for a type that does not convert to a node.
+pub trait ViaNone {
+    /// No node.
+    fn node(&self) -> Option<ConfigNode>;
+}
+
+impl<T> ViaNone for &Probe<'_, T> {
+    fn node(&self) -> Option<ConfigNode> {
+        None
+    }
+}
+
 /// The one-key table an externally tagged data variant is written as.
 #[cfg(feature = "write")]
 #[must_use]

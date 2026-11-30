@@ -640,7 +640,7 @@ fn save_refuses_to_change_a_guarded_key() {
     moved.region = "us".into();
     let err = save(&moved, &path).unwrap_err();
     assert_eq!(err.path(), "region", "{err}");
-    assert!(err.to_string().contains("allow_guarded"), "{err}");
+    assert!(err.to_string().contains("explicit opt-in"), "{err}");
 
     let mut deep = locked();
     deep.nested.id = 9;
@@ -973,4 +973,190 @@ mod guarded_save {
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "n = 2\n");
     }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn compact_json_is_one_line_with_one_newline() {
+    let expected = concat!(
+        r#"{"name":"api","server":{"host":"localhost","port":9000},"#,
+        r#""version":"1","port":8080,"ratio":0.5,"debug":false,"tags":["a","b"]}"#,
+        "\n",
+    );
+    let writer = Writer::new().compact();
+    assert_eq!(writer.to_string(&small(), FileFormat::Json).unwrap(), expected);
+
+    let mut empty = small();
+    empty.tags.clear();
+    let text = writer.to_string(&empty, FileFormat::Json).unwrap();
+    assert!(text.contains("\"tags\":[]"), "{text}");
+    assert_eq!(from_str::<Small>(&text, FileFormat::Json).unwrap(), empty);
+}
+
+#[test]
+fn compact_leaves_toml_and_yaml_alone() {
+    for format in formats()
+        .into_iter()
+        .filter(|format| format.label() != "json")
+    {
+        assert_eq!(
+            Writer::new().compact().to_string(&small(), format).unwrap(),
+            to_string(&small(), format).unwrap(),
+            "{}",
+            format.label()
+        );
+    }
+}
+
+fn records(text: &str, format: FileFormat) -> (Option<bool>, Option<bool>) {
+    let tree = forgeconf::parse_str(text, format).unwrap();
+    let spelling = |key: &str| tree.get(key).unwrap().is_string();
+    (spelling("a"), spelling("b"))
+}
+
+#[test]
+fn parsers_record_whether_a_scalar_was_a_string() {
+    #[cfg(feature = "json")]
+    assert_eq!(records(r#"{"a":"5","b":5}"#, FileFormat::Json), (Some(true), Some(false)));
+    #[cfg(feature = "toml")]
+    assert_eq!(records("a = \"5\"\nb = 5\n", FileFormat::Toml), (Some(true), Some(false)));
+    #[cfg(feature = "toml")]
+    assert_eq!(records("a = '5'\nb = 1979-05-27\n", FileFormat::Toml), (Some(true), Some(false)));
+    #[cfg(feature = "yaml")]
+    assert_eq!(records("a: \"5\"\nb: 5\n", FileFormat::Yaml), (Some(true), Some(false)));
+    #[cfg(feature = "yaml")]
+    assert_eq!(records("a: '5'\nb: plain\n", FileFormat::Yaml), (Some(true), Some(false)));
+    #[cfg(feature = "yaml")]
+    assert_eq!(records("a: |\n  5\nb: true\n", FileFormat::Yaml), (Some(true), Some(false)));
+}
+
+#[test]
+fn scalars_built_by_hand_and_by_to_node_carry_the_expected_record() {
+    use forgeconf::ConfigNode;
+    assert_eq!(ConfigNode::scalar("5").is_string(), None);
+    assert_eq!(ConfigNode::string("5").is_string(), Some(true));
+    assert_eq!(ConfigNode::bare("5").is_string(), Some(false));
+    assert_eq!(ConfigNode::null().is_string(), None);
+    assert_eq!("5".to_owned().to_node().is_string(), Some(true));
+    assert_eq!('c'.to_node().is_string(), Some(true));
+    assert_eq!(PathBuf::from("/x").to_node().is_string(), Some(true));
+    assert_eq!(Duration::from_secs(5).to_node().is_string(), Some(true));
+    assert_eq!("127.0.0.1".parse::<IpAddr>().unwrap().to_node().is_string(), Some(true));
+    assert_eq!(5_u8.to_node().is_string(), Some(false));
+    assert_eq!(0.5_f64.to_node().is_string(), Some(false));
+    assert_eq!(true.to_node().is_string(), Some(false));
+    assert_eq!(ConfigNode::string("a").clone().is_string(), Some(true));
+    assert_eq!(ConfigNode::string("5"), ConfigNode::bare("5"));
+    assert_eq!(ConfigNode::string("5"), ConfigNode::scalar("5"));
+    let long = "x".repeat(40);
+    assert_eq!(ConfigNode::string(long.as_str()).is_string(), Some(true));
+    assert_eq!(ConfigNode::bare(long.as_str()).clone().is_string(), Some(false));
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn an_untyped_value_keeps_its_spelling_in_json() {
+    #[derive(Config, ToNode, Debug, PartialEq)]
+    struct Holder {
+        data: ConfigNode,
+    }
+    use forgeconf::ConfigNode;
+    let text = r#"{"data":{"a":"3","b":3,"c":"false","d":false}}"#;
+    let holder: Holder = from_str(text, FileFormat::Json).unwrap();
+    assert_eq!(
+        Writer::new()
+            .compact()
+            .to_string(&holder, FileFormat::Json)
+            .unwrap(),
+        format!("{text}\n")
+    );
+
+    let root: ConfigNode =
+        from_str(r#"{"a":"3","b":3,"c":"false","d":false}"#, FileFormat::Json).unwrap();
+    assert_eq!(
+        Writer::new()
+            .compact()
+            .to_string(&root, FileFormat::Json)
+            .unwrap(),
+        "{\"a\":\"3\",\"b\":3,\"c\":\"false\",\"d\":false}\n"
+    );
+
+    let plain = ConfigNode::table(
+        [("n".into(), ConfigNode::scalar("3")), ("t".into(), ConfigNode::scalar("false"))].into(),
+    );
+    assert_eq!(
+        Writer::new()
+            .compact()
+            .to_string(&plain, FileFormat::Json)
+            .unwrap(),
+        "{\"n\":3,\"t\":false}\n"
+    );
+}
+
+#[test]
+fn an_untyped_map_round_trips_its_spelling() {
+    use forgeconf::ConfigNode;
+    for format in formats() {
+        let source = match format {
+            #[cfg(feature = "json")]
+            FileFormat::Json => r#"{"a":"3","b":3,"c":"false","d":false,"e":"x"}"#,
+            #[cfg(feature = "toml")]
+            FileFormat::Toml => "a = \"3\"\nb = 3\nc = \"false\"\nd = false\ne = \"x\"\n",
+            #[cfg(feature = "yaml")]
+            FileFormat::Yaml => "a: \"3\"\nb: 3\nc: \"false\"\nd: false\ne: x\n",
+            _ => continue,
+        };
+        let map: HashMap<String, ConfigNode> = from_str(source, format).unwrap();
+        let text = to_string(&map, format).unwrap();
+        let back: HashMap<String, ConfigNode> = from_str(&text, format).unwrap();
+        let spelled = |m: &HashMap<String, ConfigNode>, key: &str| m[key].is_string();
+        for key in ["a", "c", "e"] {
+            assert_eq!(spelled(&back, key), Some(true), "{}: {key}\n{text}", format.label());
+        }
+        for key in ["b", "d"] {
+            assert_eq!(spelled(&back, key), Some(false), "{}: {key}\n{text}", format.label());
+        }
+    }
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn an_untyped_toml_date_stays_a_date_and_a_quoted_one_stays_a_string() {
+    use forgeconf::ConfigNode;
+    let source = "d = 1979-05-27T07:32:00Z\nq = \"1979-05-27\"\nt = 07:32:00\nx = \"a\"\n";
+    let map: BTreeMap<String, ConfigNode> = from_str(source, FileFormat::Toml).unwrap();
+    assert_eq!(
+        to_string(&map, FileFormat::Toml).unwrap(),
+        "d = 1979-05-27T07:32:00Z\nq = \"1979-05-27\"\nt = 07:32:00\nx = \"a\"\n"
+    );
+    #[cfg(feature = "json")]
+    assert_eq!(
+        Writer::new()
+            .compact()
+            .to_string(&map, FileFormat::Json)
+            .unwrap(),
+        "{\"d\":\"1979-05-27T07:32:00Z\",\"q\":\"1979-05-27\",\"t\":\"07:32:00\",\"x\":\"a\"}\n"
+    );
+}
+
+#[cfg(all(feature = "toml", feature = "yaml"))]
+#[test]
+fn an_untyped_yaml_scalar_that_only_looks_like_a_date_is_quoted_in_toml() {
+    use forgeconf::ConfigNode;
+    let source =
+        "bad: 2024-13-45\nfeb: 2023-02-29\nok: 2024-02-29\nclock: 25:00:00\ntime: 07:32:00\n";
+    let map: BTreeMap<String, ConfigNode> = from_str(source, FileFormat::Yaml).unwrap();
+    let text = to_string(&map, FileFormat::Toml).unwrap();
+    assert_eq!(
+        text,
+        "bad = \"2024-13-45\"\nclock = \"25:00:00\"\nfeb = \"2023-02-29\"\nok = 2024-02-29\ntime \
+         = 07:32:00\n"
+    );
+    let back: BTreeMap<String, ConfigNode> = from_str(&text, FileFormat::Toml).unwrap();
+    let texts = |m: &BTreeMap<String, ConfigNode>| {
+        m.iter()
+            .map(|(key, node)| (key.clone(), node.as_str().unwrap().to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&back), texts(&map));
 }

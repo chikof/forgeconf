@@ -227,13 +227,13 @@ fn set_refuses_a_value_the_field_rejects() {
 }
 
 #[test]
-fn set_refuses_an_absent_key_and_a_table() {
+fn set_refuses_an_absent_table_and_a_table_value() {
     for fixture in fixtures() {
         let label = fixture.format.label();
         let absent = Editor::new()
-            .set_str::<App>(fixture.text, fixture.format, "server.timeout", &1_u8)
+            .set_str::<App>(fixture.text, fixture.format, "cache.size", &1_u8)
             .unwrap_err();
-        assert_eq!(absent.path(), "server.timeout", "{label}: {absent}");
+        assert_eq!(absent.path(), "cache", "{label}: {absent}");
         assert!(absent.to_string().contains("not in the file"), "{label}: {absent}");
         let table = Editor::new()
             .set_str::<App>(fixture.text, fixture.format, "server", &1_u8)
@@ -251,7 +251,7 @@ fn set_refuses_a_guarded_key_unless_allowed() {
             .set_str::<App>(fixture.text, fixture.format, "region", "us")
             .unwrap_err();
         assert_eq!(err.path(), "region", "{label}: {err}");
-        assert!(err.to_string().contains("allow_guarded"), "{label}: {err}");
+        assert!(err.to_string().contains("explicit opt-in"), "{label}: {err}");
         let text = Editor::new()
             .allow_guarded()
             .set_str::<App>(fixture.text, fixture.format, "region", "us")
@@ -294,10 +294,12 @@ fn a_refused_set_leaves_the_file_alone() {
 
 #[cfg(feature = "toml")]
 #[test]
-fn set_reports_a_missing_file_as_an_io_error() {
+fn set_reports_a_file_it_cannot_read_as_an_io_error() {
     use forgeconf::ErrorKind;
     let dir = tempfile::tempdir().unwrap();
-    let err = forgeconf::set::<App>(dir.path().join("none.toml"), "workers", &1_u32).unwrap_err();
+    let unreadable = dir.path().join("dir.toml");
+    std::fs::create_dir(&unreadable).unwrap();
+    let err = forgeconf::set::<App>(&unreadable, "workers", &1_u32).unwrap_err();
     assert!(matches!(err.kind(), ErrorKind::Io { .. }), "{err}");
 }
 
@@ -447,7 +449,7 @@ fn guarded_fields_inside_enum_variants_are_guarded() {
             .set_str::<Deploy>(text, FileFormat::Toml, key, "z")
             .unwrap_err();
         assert_eq!(err.path(), key, "{err}");
-        assert!(err.to_string().contains("allow_guarded"), "{err}");
+        assert!(err.to_string().contains("explicit opt-in"), "{err}");
         let edited = Editor::new()
             .allow_guarded()
             .set_str::<Deploy>(text, FileFormat::Toml, key, "z")
@@ -458,7 +460,7 @@ fn guarded_fields_inside_enum_variants_are_guarded() {
     let err = Editor::new()
         .set_str::<Deploy>(untagged, FileFormat::Toml, "via.url", "z")
         .unwrap_err();
-    assert!(err.to_string().contains("allow_guarded"), "{err}");
+    assert!(err.to_string().contains("explicit opt-in"), "{err}");
 
     let local = "[mode.Local]\npath = \"a\"\n\n[via]\nt = \"Local\"\npath = \"b\"\n";
     for key in ["mode.Local.path", "via.path"] {
@@ -483,7 +485,7 @@ fn insensitive_keys_keep_the_guard_and_the_value_check() {
     let err = Editor::new()
         .set_str::<Loose>(text, FileFormat::Toml, "TOKEN", "b")
         .unwrap_err();
-    assert!(err.to_string().contains("allow_guarded"), "{err}");
+    assert!(err.to_string().contains("explicit opt-in"), "{err}");
     let edited = Editor::new()
         .allow_guarded()
         .set_str::<Loose>(text, FileFormat::Toml, "TOKEN", "b")
@@ -592,4 +594,689 @@ fn set_and_migrate_through_a_symlink_keep_the_link() {
             .is_symlink()
     );
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "name = \"n\"\n");
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn refusals_on_a_file_name_the_file_and_the_guard_reads_plainly() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.toml");
+    let shown = path.display().to_string();
+
+    std::fs::write(&path, toml().text).unwrap();
+    let err = Editor::new().set::<App>(&path, "region", "us").unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("region: guarded key would change; it needs an explicit opt-in ({shown}:5:11)")
+    );
+
+    let err = Editor::new()
+        .set::<App>(&path, "server", &1_u8)
+        .unwrap_err();
+    assert!(err.to_string().contains(&shown) && !err.to_string().contains("<string>"), "{err}");
+
+    let both = "title = \"a\"\nname = \"b\"\n\n[db]\nhost = \"x\"\nport = 1\n";
+    std::fs::write(&path, both).unwrap();
+    let err = Editor::new().migrate::<Renamed>(&path).unwrap_err();
+    assert!(err.to_string().contains(&shown), "{err}");
+    assert!(!err.to_string().contains("<string>"), "{err}");
+
+    let err = Editor::new()
+        .migrate_str::<Renamed>(both, FileFormat::Toml)
+        .unwrap_err();
+    assert!(err.to_string().contains("<string>"), "{err}");
+}
+
+/// Turn limit and the rest.
+#[derive(Config, Debug)]
+struct Agent {
+    /// Turn limit.
+    #[config(default = 20)]
+    max_turns: u32,
+    /// Model name.
+    #[config(default = "base")]
+    model: String,
+    #[config(default = false)]
+    verbose: bool,
+    limits: Limits,
+    tls: Option<Limits>,
+}
+
+#[derive(Config, Debug)]
+struct Limits {
+    /// Pool name.
+    name: String,
+    #[config(default = 5)]
+    retries: u8,
+}
+
+#[cfg(feature = "toml")]
+const AGENT_TOML: &str = "\
+#:schema agent.schema.json
+
+# Turn limit and the rest.
+
+# Turn limit.
+#max_turns = 20
+
+# Model name.
+#model = \"base\"
+
+#verbose = false
+
+[limits]
+# Pool name.
+# Required.
+#name = <string>
+
+#retries = 5
+
+#[tls]
+# Pool name.
+# Required.
+#name = <string>
+
+#retries = 5
+";
+
+#[cfg(feature = "yaml")]
+const AGENT_YAML: &str = "\
+# yaml-language-server: $schema=agent.schema.json
+
+# Turn limit and the rest.
+
+# Turn limit.
+#max_turns: 20
+
+# Model name.
+#model: \"base\"
+
+#verbose: false
+
+#limits:
+  # Pool name.
+  # Required.
+#  name: <string>
+
+#  retries: 5
+
+#tls:
+  # Pool name.
+  # Required.
+#  name: <string>
+
+#  retries: 5
+";
+
+#[cfg(feature = "toml")]
+#[test]
+fn set_enables_a_commented_template_line_in_toml() {
+    let editor = Editor::new();
+    let text = editor
+        .set_str::<Agent>(AGENT_TOML, FileFormat::Toml, "max_turns", &30_u32)
+        .unwrap();
+    let expected = AGENT_TOML.replace("#max_turns = 20", "max_turns = 30");
+    assert_eq!(text, expected);
+    assert!(text.contains("# Turn limit.\nmax_turns = 30\n"));
+
+    let text = editor
+        .set_str::<Agent>(&text, FileFormat::Toml, "model", "big \"one\"")
+        .unwrap();
+    let expected = expected.replace("#model = \"base\"", "model = \"big \\\"one\\\"\"");
+    assert_eq!(text, expected);
+
+    let nested = editor
+        .set_str::<Agent>(&text, FileFormat::Toml, "limits.name", "pool")
+        .unwrap();
+    let expected = expected.replace(
+        "#name = <string>\n\n#retries = 5\n\n#[tls]",
+        "name = \"pool\"\n\n#retries = 5\n\n#[tls]",
+    );
+    assert_eq!(nested, expected);
+    let nested = editor
+        .set_str::<Agent>(&nested, FileFormat::Toml, "limits.retries", &9_u8)
+        .unwrap();
+    assert_eq!(nested, expected.replace("#retries = 5\n\n#[tls]", "retries = 9\n\n#[tls]"));
+}
+
+#[cfg(feature = "yaml")]
+#[test]
+fn set_enables_a_commented_template_line_in_yaml() {
+    let editor = Editor::new();
+    let text = editor
+        .set_str::<Agent>(AGENT_YAML, FileFormat::Yaml, "max_turns", &30_u32)
+        .unwrap();
+    let expected = AGENT_YAML.replace("#max_turns: 20", "max_turns: 30");
+    assert_eq!(text, expected);
+    assert!(text.contains("# Turn limit.\nmax_turns: 30\n"));
+
+    let text = editor
+        .set_str::<Agent>(&text, FileFormat::Yaml, "verbose", &true)
+        .unwrap();
+    assert_eq!(text, expected.replace("#verbose: false", "verbose: true"));
+
+    let live = "limits:\n  name: a\n  # Pool name.\n#  retries: 5\n";
+    let text = editor
+        .set_str::<Agent>(live, FileFormat::Yaml, "limits.retries", &9_u8)
+        .unwrap();
+    assert_eq!(text, "limits:\n  name: a\n  # Pool name.\n  retries: 9\n");
+}
+
+struct Absent {
+    format: FileFormat,
+    text: &'static str,
+    with_b: &'static str,
+    with_z: &'static str,
+}
+
+#[derive(Config, Debug)]
+struct Nest {
+    #[config(default = 1)]
+    x: u8,
+    #[config(default = 2)]
+    z: u8,
+}
+
+#[derive(Config, Debug)]
+struct Flat {
+    #[config(default = 1)]
+    a: u8,
+    #[config(default = 2)]
+    b: u8,
+    nest: Nest,
+    opt: Option<Nest>,
+}
+
+fn absent() -> Vec<Absent> {
+    Vec::from([
+        #[cfg(feature = "toml")]
+        Absent {
+            format: FileFormat::Toml,
+            text: "a = 1  # keep\n\n[nest]\nx = 1\n\n# trailing\n",
+            with_b: "a = 1  # keep\nb = 7\n\n[nest]\nx = 1\n\n# trailing\n",
+            with_z: "a = 1  # keep\n\n[nest]\nx = 1\nz = 3\n\n# trailing\n",
+        },
+        #[cfg(feature = "yaml")]
+        Absent {
+            format: FileFormat::Yaml,
+            text: "a: 1  # keep\nnest:\n  x: 1\n\n# trailing\n",
+            with_b: "a: 1  # keep\nnest:\n  x: 1\nb: 7\n\n# trailing\n",
+            with_z: "a: 1  # keep\nnest:\n  x: 1\n  z: 3\n\n# trailing\n",
+        },
+        #[cfg(feature = "json")]
+        Absent {
+            format: FileFormat::Json,
+            text: "{\n  \"a\": 1,\n  \"nest\": {\n    \"x\": 1\n  }\n}\n",
+            with_b: "{\n  \"a\": 1,\n  \"nest\": {\n    \"x\": 1\n  },\n  \"b\": 7\n}\n",
+            with_z: "{\n  \"a\": 1,\n  \"nest\": {\n    \"x\": 1,\n    \"z\": 3\n  }\n}\n",
+        },
+    ])
+}
+
+#[test]
+fn set_appends_an_absent_key_to_its_table() {
+    for fixture in absent() {
+        let label = fixture.format.label();
+        let root = Editor::new()
+            .set_str::<Flat>(fixture.text, fixture.format, "b", &7_u8)
+            .unwrap();
+        assert_eq!(root, fixture.with_b, "{label}");
+        let nested = Editor::new()
+            .set_str::<Flat>(fixture.text, fixture.format, "nest.z", &3_u8)
+            .unwrap();
+        assert_eq!(nested, fixture.with_z, "{label}");
+    }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn set_adds_to_an_empty_and_to_a_compact_json_object() {
+    let empty = "{\n  \"a\": 1,\n  \"nest\": {}\n}\n";
+    let text = Editor::new()
+        .set_str::<Flat>(empty, FileFormat::Json, "nest.x", &4_u8)
+        .unwrap();
+    assert_eq!(text, "{\n  \"a\": 1,\n  \"nest\": {\n    \"x\": 4\n  }\n}\n");
+    let compact = "{\"a\":1,\"nest\":{\"x\":1}}";
+    let text = Editor::new()
+        .set_str::<Flat>(compact, FileFormat::Json, "b", &7_u8)
+        .unwrap();
+    assert_eq!(text, "{\"a\":1,\"nest\":{\"x\":1},\"b\":7}");
+    let text = Editor::new()
+        .set_str::<Flat>("{}", FileFormat::Json, "a", &7_u8)
+        .unwrap();
+    assert_eq!(text, "{\n  \"a\": 7\n}");
+}
+
+#[test]
+fn set_names_a_missing_or_commented_out_parent_table() {
+    for fixture in absent() {
+        let label = fixture.format.label();
+        let err = Editor::new()
+            .set_str::<Flat>(fixture.text, fixture.format, "opt.x", &4_u8)
+            .unwrap_err();
+        assert_eq!(err.path(), "opt", "{label}: {err}");
+        assert!(err.to_string().contains("not in the file"), "{label}: {err}");
+    }
+    #[cfg(feature = "toml")]
+    {
+        let err = Editor::new()
+            .set_str::<Agent>(AGENT_TOML, FileFormat::Toml, "tls.retries", &4_u8)
+            .unwrap_err();
+        assert_eq!(err.path(), "tls", "{err}");
+    }
+    #[cfg(feature = "yaml")]
+    {
+        let err = Editor::new()
+            .set_str::<Agent>(AGENT_YAML, FileFormat::Yaml, "limits.retries", &4_u8)
+            .unwrap_err();
+        assert_eq!(err.path(), "limits", "{err}");
+    }
+}
+
+#[test]
+fn set_still_refuses_a_guarded_key_that_is_absent() {
+    #[derive(Config, Debug)]
+    struct Locked {
+        #[config(guarded, default = "eu")]
+        region: String,
+    }
+    for fixture in absent() {
+        let label = fixture.format.label();
+        let text = match fixture.format {
+            #[cfg(feature = "toml")]
+            FileFormat::Toml => "#region = \"eu\"\n",
+            #[cfg(feature = "yaml")]
+            FileFormat::Yaml => "#region: \"eu\"\n",
+            #[cfg(feature = "json")]
+            FileFormat::Json => "{}",
+            _ => continue,
+        };
+        let err = Editor::new()
+            .set_str::<Locked>(text, fixture.format, "region", "us")
+            .unwrap_err();
+        assert!(err.to_string().contains("explicit opt-in"), "{label}: {err}");
+        let ok = Editor::new()
+            .allow_guarded()
+            .set_str::<Locked>(text, fixture.format, "region", "us")
+            .unwrap();
+        assert!(ok.contains("region"), "{label}: {ok}");
+    }
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn set_adds_to_toml_without_being_fooled_by_strings_and_line_endings() {
+    #[derive(Config, Debug)]
+    struct Note {
+        #[config(default)]
+        a: String,
+        #[config(default = 2)]
+        b: u8,
+        nest: Nest,
+    }
+    let text = "a = \"\"\"\n#b = 9\n[nest]\n\"\"\"\n\n[nest]\nx = 1\n";
+    let edited = Editor::new()
+        .set_str::<Note>(text, FileFormat::Toml, "b", &7_u8)
+        .unwrap();
+    assert_eq!(edited, "a = \"\"\"\n#b = 9\n[nest]\n\"\"\"\nb = 7\n\n[nest]\nx = 1\n");
+
+    let bare = Editor::new()
+        .set_str::<Note>("a = \"x\"", FileFormat::Toml, "b", &7_u8)
+        .unwrap();
+    assert_eq!(bare, "a = \"x\"\nb = 7\n");
+
+    let crlf = "a = \"x\"\r\n\r\n[nest]\r\nx = 1\r\n";
+    let edited = Editor::new()
+        .set_str::<Note>(crlf, FileFormat::Toml, "nest.z", &7_u8)
+        .unwrap();
+    assert_eq!(edited, "a = \"x\"\r\n\r\n[nest]\r\nx = 1\r\nz = 7\r\n");
+
+    let only_comments = "# settings\n\n# a nest\n[nest]\nx = 1\n";
+    let edited = Editor::new()
+        .set_str::<Note>(only_comments, FileFormat::Toml, "b", &7_u8)
+        .unwrap();
+    assert_eq!(edited, "# settings\n\nb = 7\n\n# a nest\n[nest]\nx = 1\n");
+
+    let empty = Editor::new()
+        .set_str::<Note>("", FileFormat::Toml, "b", &7_u8)
+        .unwrap();
+    assert_eq!(empty, "b = 7\n");
+}
+
+#[cfg(feature = "yaml")]
+#[test]
+fn set_adds_to_yaml_files_that_are_empty_or_all_comments() {
+    #[derive(Config, Debug)]
+    struct Two {
+        #[config(default = 1)]
+        a: u8,
+        #[config(default = 2)]
+        b: u8,
+    }
+    let editor = Editor::new();
+    assert_eq!(
+        editor
+            .set_str::<Two>("", FileFormat::Yaml, "b", &7_u8)
+            .unwrap(),
+        "b: 7\n"
+    );
+    assert_eq!(
+        editor
+            .set_str::<Two>("# only a note", FileFormat::Yaml, "b", &7_u8)
+            .unwrap(),
+        "# only a note\nb: 7\n"
+    );
+    assert_eq!(
+        editor
+            .set_str::<Two>("a: 1", FileFormat::Yaml, "b", "x")
+            .unwrap_err()
+            .path(),
+        "b"
+    );
+}
+
+#[derive(Config, Debug)]
+struct Wire {
+    #[config(default = 80, alias = "old_port")]
+    port: u16,
+    #[config(default = "h", renamed_from = "old_host")]
+    host: String,
+}
+
+#[derive(Config, Debug)]
+struct Wrap {
+    #[config(default = 1)]
+    id: u8,
+    server: Wire,
+}
+
+#[derive(Config, Debug)]
+struct Case {
+    #[config(insensitive, default = 1)]
+    port: u8,
+}
+
+#[derive(Config, Debug)]
+struct Tail {
+    #[config(default = 5)]
+    retries: u8,
+    #[config(default = 1)]
+    depth: u8,
+    tls: Option<Limits>,
+}
+
+#[derive(Config, Debug)]
+struct Wild {
+    #[config(default = 1)]
+    a: u8,
+    #[config(flatten)]
+    rest: std::collections::HashMap<String, u8>,
+}
+
+#[derive(Config, Debug)]
+struct Bags {
+    #[config(default)]
+    tags: std::collections::HashMap<String, u8>,
+    meta: Option<forgeconf::ConfigNode>,
+}
+
+#[test]
+fn set_refuses_a_key_no_field_accepts_and_hints_like_the_loader() {
+    for fixture in absent() {
+        let label = fixture.format.label();
+        let err = Editor::new()
+            .set_str::<Flat>(fixture.text, fixture.format, "nest.xx", &4_u8)
+            .unwrap_err();
+        assert_eq!(err.path(), "nest.xx", "{label}: {err}");
+        assert!(err.to_string().contains("unknown key, did you mean \"x\"?"), "{label}: {err}");
+        let err = Editor::new()
+            .set_str::<Flat>(fixture.text, fixture.format, "far_away", &4_u8)
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown key"), "{label}: {err}");
+        assert!(!err.to_string().contains("did you mean"), "{label}: {err}");
+    }
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn set_hints_at_the_declared_key_for_a_typo_in_a_table() {
+    let err = Editor::new()
+        .set_str::<Wrap>("[server]\nport = 1\n", FileFormat::Toml, "server.prot", &1_u8)
+        .unwrap_err();
+    assert!(err.to_string().contains("did you mean \"port\""), "{err}");
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn set_still_adds_any_key_to_a_map_an_any_value_or_a_flattened_map() {
+    let edit = |text, key| Editor::new().set_str::<Bags>(text, FileFormat::Toml, key, &2_u8);
+    assert_eq!(edit("[tags]\nx = 1\n", "tags.y").unwrap(), "[tags]\nx = 1\ny = 2\n");
+    assert_eq!(edit("[meta]\nx = 1\n", "meta.y").unwrap(), "[meta]\nx = 1\ny = 2\n");
+    let wild = Editor::new().set_str::<Wild>("a = 1\n", FileFormat::Toml, "b", &2_u8);
+    assert_eq!(wild.unwrap(), "a = 1\nb = 2\n");
+}
+
+#[test]
+fn set_refuses_an_empty_key_segment() {
+    for fixture in absent() {
+        let label = fixture.format.label();
+        for key in ["", "nest.", "a..b", ".a"] {
+            let err = Editor::new()
+                .set_str::<Flat>(fixture.text, fixture.format, key, "x")
+                .unwrap_err();
+            assert!(err.to_string().contains("empty segment"), "{label} {key:?}: {err}");
+        }
+    }
+}
+
+#[test]
+fn set_replaces_an_accepted_spelling_that_is_already_in_the_table() {
+    let cases = Vec::from([
+        #[cfg(feature = "toml")]
+        (
+            FileFormat::Toml,
+            "[server]\nport = 80\nold_host = \"x\"\n",
+            "[server]\nport = 9\nold_host = \"x\"\n",
+        ),
+        #[cfg(feature = "toml")]
+        (FileFormat::Toml, "[server]\nold_port = 80\n", "[server]\nold_port = 9\n"),
+        #[cfg(feature = "yaml")]
+        (FileFormat::Yaml, "server:\n  old_port: 80\n", "server:\n  old_port: 9\n"),
+        #[cfg(feature = "json")]
+        (FileFormat::Json, "{\"server\": {\"old_port\": 80}}", "{\"server\": {\"old_port\": 9}}"),
+    ]);
+    for (format, text, expected) in cases {
+        let out = Editor::new()
+            .set_str::<Wrap>(text, format, "server.port", &9_u16)
+            .unwrap();
+        assert_eq!(out, expected, "{}", format.label());
+        let loaded = forgeconf::from_str::<Wrap>(&out, format).unwrap();
+        assert_eq!(loaded.server.port, 9, "{}", format.label());
+    }
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn set_replaces_a_renamed_from_key_in_place() {
+    let out = Editor::new()
+        .set_str::<Wrap>("[server]\nold_host = \"x\"\n", FileFormat::Toml, "server.host", "y")
+        .unwrap();
+    assert_eq!(out, "[server]\nold_host = \"y\"\n");
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn set_replaces_a_key_that_differs_only_in_case_for_an_insensitive_field() {
+    let out = Editor::new()
+        .set_str::<Case>("PORT = 1\n", FileFormat::Toml, "port", &2_u8)
+        .unwrap();
+    assert_eq!(out, "PORT = 2\n");
+    assert_eq!(
+        forgeconf::from_str::<Case>(&out, FileFormat::Toml)
+            .unwrap()
+            .port,
+        2
+    );
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn set_does_not_cross_a_commented_out_toml_table() {
+    let editor = Editor::new();
+    let out = editor
+        .set_str::<Tail>("#[tls]\n#retries = 5\n", FileFormat::Toml, "retries", &7_u8)
+        .unwrap();
+    assert_eq!(out, "retries = 7\n\n#[tls]\n#retries = 5\n");
+
+    let out = editor
+        .set_str::<Tail>(
+            "retries = 1\n\n# the tls table\n#[tls]\n#depth = 2\n",
+            FileFormat::Toml,
+            "depth",
+            &7_u8,
+        )
+        .unwrap();
+    assert_eq!(out, "retries = 1\ndepth = 7\n\n# the tls table\n#[tls]\n#depth = 2\n");
+
+    let text = "[limits]\nname = \"a\"\n\n#[tls]\n#name = <string>\n#retries = 5\n";
+    let out = editor
+        .set_str::<Agent>(text, FileFormat::Toml, "limits.retries", &7_u8)
+        .unwrap();
+    assert_eq!(
+        out,
+        "[limits]\nname = \"a\"\nretries = 7\n\n#[tls]\n#name = <string>\n#retries = 5\n"
+    );
+
+    let out = editor
+        .set_str::<Agent>("[limits]\nname = \"a\"\n", FileFormat::Toml, "limits.retries", &7_u8)
+        .unwrap();
+    assert_eq!(out, "[limits]\nname = \"a\"\nretries = 7\n");
+}
+
+#[cfg(feature = "yaml")]
+#[test]
+fn set_does_not_cross_a_commented_out_yaml_table() {
+    let editor = Editor::new();
+    let out = editor
+        .set_str::<Tail>(
+            "#tls:\n#  name: <string>\n#  retries: 5\n",
+            FileFormat::Yaml,
+            "retries",
+            &7_u8,
+        )
+        .unwrap();
+    assert_eq!(out, "retries: 7\n\n#tls:\n#  name: <string>\n#  retries: 5\n");
+
+    let text = "limits:\n  name: a\n\n#tls:\n#  name: <string>\n#  retries: 5\n";
+    let out = editor
+        .set_str::<Agent>(text, FileFormat::Yaml, "limits.retries", &7_u8)
+        .unwrap();
+    assert_eq!(
+        out,
+        "limits:\n  name: a\n  retries: 7\n\n#tls:\n#  name: <string>\n#  retries: 5\n"
+    );
+}
+
+#[test]
+fn set_leaves_a_prose_comment_alone_and_adds_the_key() {
+    let cases: Vec<(FileFormat, &str, &str)> = Vec::from([
+        #[cfg(feature = "toml")]
+        (
+            FileFormat::Toml,
+            "[server]\nhost = \"h\"\n#port = old value, see docs\n",
+            "[server]\nhost = \"h\"\nport = 8080\n#port = old value, see docs\n",
+        ),
+        #[cfg(feature = "yaml")]
+        (
+            FileFormat::Yaml,
+            "server:\n  host: h\n#  port: \"unterminated\n",
+            "server:\n  host: h\n  port: 8080\n#  port: \"unterminated\n",
+        ),
+    ]);
+    for (format, text, expected) in cases {
+        let out = Editor::new()
+            .set_str::<Wrap>(text, format, "server.port", &8080_u16)
+            .unwrap();
+        assert_eq!(out, expected, "{}", format.label());
+    }
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn set_keeps_a_first_line_comment_block_first() {
+    let editor = Editor::new();
+    let out = editor
+        .set_str::<Wrap>("#:schema x\n[server]\nhost = \"h\"\n", FileFormat::Toml, "id", &7_u8)
+        .unwrap();
+    assert_eq!(out, "#:schema x\nid = 7\n\n[server]\nhost = \"h\"\n");
+    let out = editor
+        .set_str::<Wrap>("# My app\n[server]\n", FileFormat::Toml, "id", &7_u8)
+        .unwrap();
+    assert_eq!(out, "# My app\nid = 7\n\n[server]\n");
+}
+
+#[test]
+fn a_program_can_ask_which_fields_are_guarded() {
+    use forgeconf::{FromNode, Shape};
+    let Shape::Struct(info) = App::shape() else { panic!("App is a struct") };
+    let guarded: Vec<&str> = info
+        .fields()
+        .iter()
+        .filter(|field| field.is_guarded())
+        .map(|field| field.key())
+        .collect();
+    assert_eq!(guarded, ["region"]);
+}
+
+#[derive(Config, Debug)]
+struct Fresh {
+    #[config(default = 1, validate = validators::range(1..=5))]
+    level: u8,
+}
+
+fn created(name: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    forgeconf::set::<Fresh>(&path, "level", &3_u8).unwrap();
+    let missing_dir = dir.path().join("absent").join(name);
+    let err = forgeconf::set::<Fresh>(&missing_dir, "level", &3_u8).unwrap_err();
+    assert!(matches!(err.kind(), forgeconf::ErrorKind::Write { .. }), "{err}");
+    std::fs::read_to_string(&path).unwrap()
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn set_creates_a_toml_file_that_does_not_exist() {
+    assert_eq!(created("fresh.toml"), "level = 3\n");
+}
+
+#[cfg(feature = "yaml")]
+#[test]
+fn set_creates_a_yaml_file_that_does_not_exist() {
+    assert_eq!(created("fresh.yaml"), "level: 3\n");
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn set_creates_a_json_file_that_does_not_exist() {
+    assert_eq!(created("fresh.json"), "{\n  \"level\": 3\n}\n");
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn an_error_about_a_key_that_is_not_in_the_file_gives_no_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.toml");
+    std::fs::write(&path, "# Level.\n#level = 1\n").unwrap();
+    // The refused line exists only in the edited text, never on disk.
+    let err = forgeconf::set::<Fresh>(&path, "level", &9_u8).unwrap_err();
+    assert_eq!(err.to_string(), "level: must be between 1 and 5");
+    let err = forgeconf::set::<Fresh>(&path, "bogus", &9_u8).unwrap_err();
+    assert_eq!(err.to_string(), "bogus: unknown key");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Level.\n#level = 1\n");
+
+    // A key that is in the file keeps its position.
+    std::fs::write(&path, "level = 1\n").unwrap();
+    let err = forgeconf::set::<Fresh>(&path, "level", &9_u8).unwrap_err();
+    assert_eq!(err.to_string(), format!("level: must be between 1 and 5 ({}:1:9)", path.display()));
 }

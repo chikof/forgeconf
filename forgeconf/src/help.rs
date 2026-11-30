@@ -1,8 +1,8 @@
 //! `--help` text generated from the config [`Shape`].
 
-use crate::Shape;
 use crate::source::cli::long_name;
 use crate::source::walk::{Leaf, leaves};
+use crate::{FieldInfo, Shape};
 
 /// Widest left column; longer entries put the description on the next line.
 const MAX_LEFT: usize = 32;
@@ -19,10 +19,24 @@ pub(crate) fn render_help(program: &str, shape: Shape) -> String {
     }
     out.push_str("Options:\n");
 
-    let mut rows: Vec<(String, String)> = leaves(shape)
-        .iter()
+    let leaves: Vec<Leaf> = leaves(shape)
+        .into_iter()
         .filter(|leaf| !leaf.field.is_skip_cli())
-        .map(|leaf| (left_column(leaf), description(leaf)))
+        .collect();
+    let longs: Vec<String> = leaves.iter().map(long_name).collect();
+    let mut secret = Vec::new();
+    if let Shape::Struct(info) = shape {
+        secret_fields(info.fields(), false, &mut secret);
+    }
+    let mut rows: Vec<(String, String)> = leaves
+        .iter()
+        .zip(&longs)
+        .enumerate()
+        .map(|(index, (leaf, long))| {
+            let negated = is_negatable(leaf, long, index, &longs).then_some(long.as_str());
+            let hidden = secret.iter().any(|field| std::ptr::eq(*field, leaf.field));
+            (left_column(leaf, long), description(leaf, hidden, negated))
+        })
         .collect();
     #[cfg(feature = "inspect")]
     rows.extend(
@@ -58,7 +72,18 @@ pub(crate) fn render_help(program: &str, shape: Shape) -> String {
     out
 }
 
-fn left_column(leaf: &Leaf) -> String {
+/// Whether `--no-<long>` negates `leaf`, the way the command-line parser
+/// reads it: a boolean flag, the first one with this name, and no flag named
+/// `no-<long>` of its own, since an exact name wins over a negation.
+fn is_negatable(leaf: &Leaf, long: &str, index: usize, longs: &[String]) -> bool {
+    matches!(leaf.shape, Shape::Bool)
+        && longs.iter().position(|other| other == long) == Some(index)
+        && !longs
+            .iter()
+            .any(|other| other.strip_prefix("no-") == Some(long))
+}
+
+fn left_column(leaf: &Leaf, long: &str) -> String {
     let mut left = String::from("  ");
     match leaf.field.short_flag() {
         Some(short) => {
@@ -69,7 +94,7 @@ fn left_column(leaf: &Leaf) -> String {
         None => left.push_str("    "),
     }
     left.push_str("--");
-    left.push_str(&long_name(leaf));
+    left.push_str(long);
     if let Some(label) = value_label(leaf.shape) {
         left.push_str(" <");
         left.push_str(&label);
@@ -102,15 +127,53 @@ fn value_label(shape: Shape) -> Option<String> {
     }
 }
 
-fn description(leaf: &Leaf) -> String {
+/// The default help shows: the evaluated value when the field has one, else
+/// the source text of the expression.
+#[cfg(feature = "write")]
+fn shown_default(field: &FieldInfo) -> Option<String> {
+    field
+        .default_node_text()
+        .or_else(|| field.default_value().map(str::to_owned))
+}
+
+#[cfg(not(feature = "write"))]
+fn shown_default(field: &FieldInfo) -> Option<&'static str> {
+    field.default_value()
+}
+
+/// Collect the settable fields that are `sensitive` or sit below a sensitive
+/// table, whose defaults help must not show.
+fn secret_fields(fields: &'static [FieldInfo], secret: bool, out: &mut Vec<&'static FieldInfo>) {
+    for field in fields {
+        let secret = secret || field.is_sensitive();
+        let mut shape = field.shape();
+        while let Shape::Optional(inner) = shape {
+            shape = inner();
+        }
+        match shape {
+            Shape::Struct(info) => secret_fields(info.fields(), secret, out),
+            _ if secret => out.push(field),
+            _ => {},
+        }
+    }
+}
+
+/// The description column. `hidden` drops the default: the field is secret.
+/// `negated` is the flag name when `--no-<name>` turns it off. It is listed
+/// here so the flag column still reads `--name`, which scripts and tests
+/// search for.
+fn description(leaf: &Leaf, hidden: bool, negated: Option<&str>) -> String {
     let mut parts = Vec::new();
     if let Some(line) = leaf.field.docs().and_then(|doc| doc.lines().next()) {
         parts.push(line.trim().trim_end_matches('.').to_owned());
     }
-    if !leaf.field.is_sensitive() {
-        if let Some(default) = leaf.field.default_value() {
+    if !hidden {
+        if let Some(default) = shown_default(leaf.field) {
             parts.push(format!("[default: {default}]"));
         }
+    }
+    if let Some(long) = negated {
+        parts.push(format!("[negate: --no-{long}]"));
     }
     if let Some(env) = &leaf.env {
         parts.push(format!("[env: {env}]"));

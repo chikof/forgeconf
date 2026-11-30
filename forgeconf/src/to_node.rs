@@ -76,24 +76,31 @@ fn text_of(value: &dyn Display) -> Text {
     Text::from(value.to_string())
 }
 
+/// Text a source writes without quotes: numbers.
 fn display(value: &dyn Display) -> ConfigNode {
-    ConfigNode::scalar(text_of(value))
+    ConfigNode::bare_scalar(text_of(value))
+}
+
+/// Text a source quotes: addresses and durations.
+fn display_str(value: &dyn Display) -> ConfigNode {
+    ConfigNode::str_scalar(text_of(value))
 }
 
 macro_rules! impl_display {
-    ($($ty:ty),* $(,)?) => {
+    ($how:ident; $($ty:ty),* $(,)?) => {
         $(
             impl ToNode for $ty {
                 fn to_node(&self) -> ConfigNode {
-                    display(self)
+                    $how(self)
                 }
             }
         )*
     };
 }
 
-impl_display!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+impl_display!(display; i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
 impl_display!(
+    display;
     NonZeroU8,
     NonZeroU16,
     NonZeroU32,
@@ -107,7 +114,7 @@ impl_display!(
     NonZeroI128,
     NonZeroIsize,
 );
-impl_display!(IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6);
+impl_display!(display_str; IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6);
 
 // `Display` for floats is the shortest text that parses back to the same
 // value. NaN prints with a capital, which the number grammar rejects, so it is
@@ -117,7 +124,7 @@ macro_rules! impl_float {
         $(
             impl ToNode for $ty {
                 fn to_node(&self) -> ConfigNode {
-                    if self.is_nan() { ConfigNode::scalar("nan") } else { display(self) }
+                    if self.is_nan() { ConfigNode::bare_scalar("nan") } else { display(self) }
                 }
             }
         )*
@@ -134,32 +141,32 @@ impl ToNode for ConfigNode {
 
 impl ToNode for str {
     fn to_node(&self) -> ConfigNode {
-        ConfigNode::scalar(self)
+        ConfigNode::str_scalar(self)
     }
 }
 
 impl ToNode for String {
     fn to_node(&self) -> ConfigNode {
-        ConfigNode::scalar(self.as_str())
+        ConfigNode::str_scalar(self.as_str())
     }
 }
 
 impl ToNode for bool {
     fn to_node(&self) -> ConfigNode {
-        ConfigNode::scalar(if *self { "true" } else { "false" })
+        ConfigNode::bare_scalar(if *self { "true" } else { "false" })
     }
 }
 
 impl ToNode for char {
     fn to_node(&self) -> ConfigNode {
         let mut buf = [0; 4];
-        ConfigNode::scalar(&*self.encode_utf8(&mut buf))
+        ConfigNode::str_scalar(&*self.encode_utf8(&mut buf))
     }
 }
 
 impl ToNode for PathBuf {
     fn to_node(&self) -> ConfigNode {
-        ConfigNode::scalar(&*self.to_string_lossy())
+        ConfigNode::str_scalar(&*self.to_string_lossy())
     }
 }
 
@@ -169,15 +176,15 @@ impl ToNode for PathBuf {
 impl ToNode for Duration {
     fn to_node(&self) -> ConfigNode {
         if self.subsec_nanos() == 0 {
-            return display(&format_args!("{}s", self.as_secs()));
+            return display_str(&format_args!("{}s", self.as_secs()));
         }
         let nanos = self.as_nanos();
         if nanos % 1_000_000 == 0 {
-            display(&format_args!("{}ms", nanos / 1_000_000))
+            display_str(&format_args!("{}ms", nanos / 1_000_000))
         } else if nanos % 1_000 == 0 {
-            display(&format_args!("{}us", nanos / 1_000))
+            display_str(&format_args!("{}us", nanos / 1_000))
         } else {
-            display(&format_args!("{nanos}ns"))
+            display_str(&format_args!("{nanos}ns"))
         }
     }
 }

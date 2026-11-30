@@ -44,7 +44,46 @@ enum Repr {
         len: u8,
         buf: [u8; INLINE_CAP],
     },
-    Heap(Box<str>),
+    Heap(Box<str>, Mark),
+}
+
+// How the source spelled a scalar, kept in room `Text` already has so a node
+// does not grow: the top bits of an inline length, a spare byte beside a heap
+// pointer. Without `write` and `inspect` it is zero-sized and the length is
+// read as is.
+#[cfg(any(feature = "write", feature = "inspect"))]
+#[derive(Clone, Copy)]
+struct Mark(u8);
+
+#[cfg(not(any(feature = "write", feature = "inspect")))]
+#[derive(Clone, Copy)]
+struct Mark;
+
+#[cfg(any(feature = "write", feature = "inspect"))]
+const KNOWN: u8 = 0x20;
+#[cfg(any(feature = "write", feature = "inspect"))]
+const STRING: u8 = 0x40;
+#[cfg(any(feature = "write", feature = "inspect"))]
+const LEN_MASK: u8 = 0x1f;
+#[cfg(any(feature = "write", feature = "inspect"))]
+const _: () = assert!(INLINE_CAP <= LEN_MASK as usize);
+
+impl Mark {
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    const NONE: Self = Self(0);
+    #[cfg(not(any(feature = "write", feature = "inspect")))]
+    const NONE: Self = Self;
+}
+
+/// The text length stored in the `len` byte of an inline `Text`.
+#[cfg(any(feature = "write", feature = "inspect"))]
+const fn inline_len(len: u8) -> u8 {
+    len & LEN_MASK
+}
+
+#[cfg(not(any(feature = "write", feature = "inspect")))]
+const fn inline_len(len: u8) -> u8 {
+    len
 }
 
 const _: () = assert!(size_of::<Text>() == 24);
@@ -78,13 +117,13 @@ impl Text {
     pub fn as_str(&self) -> &str {
         match &self.0 {
             Repr::Inline { len, buf } => {
-                let bytes = buf.get(..usize::from(*len)).unwrap_or_default();
+                let bytes = buf.get(..usize::from(inline_len(*len))).unwrap_or_default();
                 // SAFETY: `bytes` is the prefix of a `&str` copied by
                 // `Text::inline` that ends on a char boundary, and the buffer
                 // is never mutated.
                 unsafe { std::str::from_utf8_unchecked(bytes) }
             },
-            Repr::Heap(boxed) => boxed,
+            Repr::Heap(boxed, _) => boxed,
         }
     }
 
@@ -93,9 +132,32 @@ impl Text {
     #[must_use]
     pub fn into_string(self) -> String {
         match self.0 {
-            Repr::Heap(boxed) => boxed.into_string(),
+            Repr::Heap(boxed, _) => boxed.into_string(),
             Repr::Inline { .. } => self.as_str().to_owned(),
         }
+    }
+}
+
+#[cfg(any(feature = "write", feature = "inspect"))]
+impl Text {
+    /// Record whether the source spelled the text as a string.
+    pub(crate) fn spelled(mut self, string: bool) -> Self {
+        let bits = KNOWN | if string { STRING } else { 0 };
+        match &mut self.0 {
+            Repr::Inline { len, .. } => *len = inline_len(*len) | bits,
+            Repr::Heap(_, mark) => mark.0 = bits,
+        }
+        self
+    }
+
+    /// Whether the source spelled the text as a string; `None` when nothing
+    /// recorded it.
+    pub(crate) fn is_string(&self) -> Option<bool> {
+        let bits = match &self.0 {
+            Repr::Inline { len, .. } => *len,
+            Repr::Heap(_, mark) => mark.0,
+        };
+        (bits & KNOWN != 0).then_some(bits & STRING != 0)
     }
 }
 
@@ -130,19 +192,19 @@ impl Borrow<str> for Text {
 
 impl From<&str> for Text {
     fn from(s: &str) -> Self {
-        Self::inline(s).unwrap_or_else(|| Self(Repr::Heap(s.into())))
+        Self::inline(s).unwrap_or_else(|| Self(Repr::Heap(s.into(), Mark::NONE)))
     }
 }
 
 impl From<String> for Text {
     fn from(s: String) -> Self {
-        Self::inline(&s).unwrap_or_else(|| Self(Repr::Heap(s.into_boxed_str())))
+        Self::inline(&s).unwrap_or_else(|| Self(Repr::Heap(s.into_boxed_str(), Mark::NONE)))
     }
 }
 
 impl From<Box<str>> for Text {
     fn from(s: Box<str>) -> Self {
-        Self::inline(&s).unwrap_or(Self(Repr::Heap(s)))
+        Self::inline(&s).unwrap_or(Self(Repr::Heap(s, Mark::NONE)))
     }
 }
 
@@ -169,7 +231,7 @@ impl PartialEq for Text {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Repr::Inline { len: a, buf: x }, Repr::Inline { len: b, buf: y }) => {
-                a == b && words(x) == words(y)
+                inline_len(*a) == inline_len(*b) && words(x) == words(y)
             },
             _ => self.as_str() == other.as_str(),
         }
@@ -209,9 +271,9 @@ impl Ord for Text {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         match (&self.0, &other.0) {
-            (Repr::Inline { len: a, buf: x }, Repr::Inline { len: b, buf: y }) => {
-                words(x).cmp(&words(y)).then(a.cmp(b))
-            },
+            (Repr::Inline { len: a, buf: x }, Repr::Inline { len: b, buf: y }) => words(x)
+                .cmp(&words(y))
+                .then(inline_len(*a).cmp(&inline_len(*b))),
             _ => self.as_str().cmp(other.as_str()),
         }
     }
@@ -282,6 +344,25 @@ mod test {
         assert_eq!(starts_at_20.len(), 24);
         assert_eq!(Text::from(starts_at_20.as_str()), starts_at_20);
         assert_eq!(Text::from("\u{1f980}".repeat(5).as_str()).as_str(), "\u{1f980}".repeat(5));
+    }
+
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    #[test]
+    fn a_spelling_mark_changes_neither_equality_order_nor_hash() {
+        let heap = "h".repeat(40);
+        for text in ["a".repeat(22), heap] {
+            assert_eq!(is_inline(&Text::from(text.as_str())), text.len() == 22);
+            let plain = Text::from(text.as_str());
+            for string in [true, false] {
+                let marked = Text::from(text.as_str()).spelled(string);
+                assert_eq!(marked.is_string(), Some(string));
+                assert_eq!(plain.is_string(), None);
+                assert_eq!(marked, plain);
+                assert_eq!(marked.cmp(&plain), std::cmp::Ordering::Equal);
+                assert_eq!(hash_of(&marked), hash_of(&plain));
+                assert_eq!(marked.as_str(), text);
+            }
+        }
     }
 
     #[test]

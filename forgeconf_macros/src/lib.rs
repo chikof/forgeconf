@@ -50,7 +50,15 @@ use attr::Errors;
 ///   several are present.
 /// - `default` / `default = EXPR`: value used when the key is absent. Bare
 ///   `default` calls `Default::default()`. A string literal goes through
-///   `Into`, so `default = "x"` fills `String` and `PathBuf` fields.
+///   `Into`, so `default = "x"` fills `String` and `PathBuf` fields. With
+///   forgeconf's `write` feature, a `default = EXPR` that is not a plain
+///   literal and whose type implements `ToNode` is also evaluated when
+///   templates, help, `schema`, `json_schema` and `explain` are rendered, so
+///   they show the value (`120s`) instead of the source text
+///   (`Duration::from_secs(120)`). The expression must therefore be safe to run
+///   more than once. A default that depends on the machine or the time makes
+///   `template` output differ between machines, and `check_template` reports
+///   that. A `sensitive` field shows no default either way.
 /// - `env = "VAR"`: explicit environment variable name.
 /// - `flag = "long-name"` and `short = 'c'`: command-line flag names. `short`
 ///   takes a single character literal.
@@ -74,6 +82,18 @@ use attr::Errors;
 ///   Cannot be combined with other attributes.
 /// - `flatten`: the field type's keys live at this level. Only `sensitive` may
 ///   accompany it. A non-struct field type fails at load time.
+///
+/// A nested struct field whose key is absent or null is loaded from an empty
+/// table. It therefore loads when every field in it has a default or is
+/// optional, and its `default` expressions and `validate` functions run then;
+/// otherwise the error stays `missing value` at the field's path. An
+/// `Option<Struct>` field is `None` instead.
+///
+/// `template`, `schema`, `json_schema`, `explain` and `--help` ask whether a
+/// struct can load from nothing, and with `write` they evaluate `default =
+/// EXPR` to show its value. Those expressions and validators also run when a
+/// description is rendered. The default of a `sensitive` field is not evaluated
+/// to show its value.
 ///
 /// The inner field of a newtype struct (`struct Port(u16);`) accepts only
 /// `validate`; the struct itself only `file`. Newtypes load transparently as

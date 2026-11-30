@@ -50,7 +50,10 @@ pub trait FromNode: Sized {
     }
 
     /// Value to use when the key is absent or null; `None` means the key is
-    /// required.
+    /// required. A derived struct returns a value when it loads from an empty
+    /// table, which runs its `default` expressions and `validate` functions;
+    /// descriptions such as templates and schemas call this too, so those run
+    /// when a description is rendered.
     #[must_use]
     fn from_missing() -> Option<Self> {
         None

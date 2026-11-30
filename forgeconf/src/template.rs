@@ -1,5 +1,6 @@
 //! Starter config files rendered from a type's static [`Shape`].
 
+use std::borrow::Cow;
 #[cfg(any(feature = "toml", feature = "yaml"))]
 use std::fmt::Write;
 use std::fs;
@@ -17,6 +18,8 @@ enum Entry {
             allow(dead_code, reason = "only the commented formats show placeholders")
         )]
         placeholder: String,
+        /// The field or an enclosing one is `sensitive`, so no default shows.
+        secret: bool,
     },
     Table {
         field: &'static FieldInfo,
@@ -64,7 +67,7 @@ enum Entry {
 #[must_use]
 pub fn template<T: FromNode>(format: FileFormat) -> String {
     let (docs, tree) = match T::shape() {
-        Shape::Struct(info) => (info.docs(), entries(info.fields())),
+        Shape::Struct(info) => (info.docs(), entries(info.fields(), false)),
         _ => (None, Vec::new()),
     };
     match format {
@@ -137,7 +140,11 @@ pub fn template_with_schema<T: FromNode>(format: FileFormat, schema_path: &str) 
 
 /// Check that the file at `path` is exactly [`template`] of `T` in the format
 /// its extension names, so a committed starter file cannot drift from the
-/// type. `\r\n` line endings count as `\n`.
+/// type. `\r\n` line endings count as `\n`. A first line written by
+/// [`template_with_schema`] (`#:schema ...` for TOML, `# yaml-language-server:
+/// $schema=...` for YAML) is accepted: the file is then compared with
+/// [`template_with_schema`] of the path it names. Line numbers refer to the
+/// file.
 ///
 /// # Errors
 ///
@@ -149,7 +156,15 @@ pub fn check_template<T: FromNode>(path: impl AsRef<Path>) -> Result<(), ConfigE
     let actual = fs::read_to_string(path)
         .map_err(|source| ConfigError::new(ErrorKind::Io { path: path.to_path_buf(), source }))?
         .replace("\r\n", "\n");
-    let expected = template::<T>(infer_from_extension(path)?);
+    let format = infer_from_extension(path)?;
+    let schema = actual
+        .split('\n')
+        .next()
+        .and_then(|first| schema_path(format, first));
+    let expected = match schema {
+        Some(schema) => template_with_schema::<T>(format, schema),
+        None => template::<T>(format),
+    };
     if actual == expected {
         return Ok(());
     }
@@ -165,12 +180,28 @@ pub fn check_template<T: FromNode>(path: impl AsRef<Path>) -> Result<(), ConfigE
     )))
 }
 
-fn entries(fields: &'static [FieldInfo]) -> Vec<Entry> {
+/// The schema path in the first line of a file `template_with_schema` wrote.
+fn schema_path(format: FileFormat, first: &str) -> Option<&str> {
+    match format {
+        #[cfg(feature = "toml")]
+        FileFormat::Toml => first.strip_prefix("#:schema "),
+        #[cfg(feature = "yaml")]
+        FileFormat::Yaml => first.strip_prefix("# yaml-language-server: $schema="),
+        #[cfg(feature = "json")]
+        FileFormat::Json => {
+            let _ = first;
+            None
+        },
+    }
+}
+
+fn entries(fields: &'static [FieldInfo], secret: bool) -> Vec<Entry> {
     let mut out = Vec::new();
     for field in fields {
         if field.deprecation().is_some() {
             continue;
         }
+        let secret = secret || field.is_sensitive();
         let mut shape = field.shape();
         let mut stripped = false;
         while let Shape::Optional(inner) = shape {
@@ -178,14 +209,18 @@ fn entries(fields: &'static [FieldInfo]) -> Vec<Entry> {
             stripped = true;
         }
         match shape {
-            Shape::Struct(info) if field.is_flatten() => out.extend(entries(info.fields())),
+            Shape::Struct(info) if field.is_flatten() => out.extend(entries(info.fields(), secret)),
             Shape::Struct(info) => out.push(Entry::Table {
                 field,
                 optional: stripped || field.is_optional(),
-                entries: entries(info.fields()),
+                entries: entries(info.fields(), secret),
             }),
             _ if field.is_flatten() => {},
-            shape => out.push(Entry::Leaf { field, placeholder: placeholder(shape) }),
+            shape => out.push(Entry::Leaf {
+                field,
+                placeholder: placeholder(shape),
+                secret,
+            }),
         }
     }
     out
@@ -215,8 +250,8 @@ fn enum_placeholder(info: &EnumInfo) -> String {
 }
 
 // A sensitive default stays out of the file so the template is safe to commit.
-fn displayed(field: &FieldInfo) -> Option<&'static str> {
-    if field.is_sensitive() { None } else { field.literal_default() }
+fn displayed(field: &FieldInfo, secret: bool) -> Option<Cow<'static, str>> {
+    if secret { None } else { field.literal_default() }
 }
 
 /// Whether `name` can stand as an unquoted TOML or YAML key.
@@ -234,8 +269,8 @@ fn key(name: &str) -> String {
 }
 
 #[cfg(any(feature = "toml", feature = "yaml"))]
-fn shown<'a>(field: &FieldInfo, placeholder: &'a str) -> &'a str {
-    displayed(field).unwrap_or(placeholder)
+fn shown<'a>(field: &FieldInfo, placeholder: &'a str, secret: bool) -> Cow<'a, str> {
+    displayed(field, secret).unwrap_or(Cow::Borrowed(placeholder))
 }
 
 #[cfg(any(feature = "toml", feature = "yaml"))]
@@ -258,7 +293,7 @@ fn push_docs(out: &mut String, indent: &str, docs: Option<&str>) {
 
 // Comment lines before an entry, each ending in a newline.
 #[cfg(any(feature = "toml", feature = "yaml"))]
-fn comment_block(field: &FieldInfo, leaf: bool, indent: &str) -> String {
+fn comment_block(field: &FieldInfo, leaf: bool, secret: bool, indent: &str) -> String {
     let mut out = String::new();
     push_docs(&mut out, indent, field.docs());
     for text in field.validator_texts() {
@@ -272,7 +307,7 @@ fn comment_block(field: &FieldInfo, leaf: bool, indent: &str) -> String {
             push_comment(&mut out, indent, "Required.");
         }
         if let Some(default) = field.default_value() {
-            if field.literal_default().is_none() && !field.is_sensitive() {
+            if !secret && field.literal_default().is_none() {
                 push_comment(&mut out, indent, &format!("Default: {default}"));
             }
         }
@@ -312,9 +347,9 @@ fn commented_file(docs: Option<&str>, body: Vec<String>) -> String {
 #[cfg(feature = "toml")]
 fn toml_blocks(entries: &[Entry], path: &mut Vec<String>, commented: bool, out: &mut Vec<String>) {
     for entry in entries {
-        if let Entry::Leaf { field, placeholder } = entry {
-            let mut block = comment_block(field, true, "");
-            let _ = write!(block, "#{} = {}", key(field.key()), shown(field, placeholder));
+        if let Entry::Leaf { field, placeholder, secret } = entry {
+            let mut block = comment_block(field, true, *secret, "");
+            let _ = write!(block, "#{} = {}", key(field.key()), shown(field, placeholder, *secret));
             out.push(block);
         }
     }
@@ -322,7 +357,7 @@ fn toml_blocks(entries: &[Entry], path: &mut Vec<String>, commented: bool, out: 
         if let Entry::Table { field, optional, entries: children } = entry {
             let commented = commented || *optional;
             path.push(key(field.key()));
-            let mut header = comment_block(field, false, "");
+            let mut header = comment_block(field, false, false, "");
             header.push_str(if commented { "#[" } else { "[" });
             header.push_str(&path.join("."));
             header.push(']');
@@ -347,14 +382,18 @@ fn yaml_blocks(entries: &[Entry], depth: usize, out: &mut Vec<String>) {
     let indent = "  ".repeat(depth);
     for entry in entries {
         match entry {
-            Entry::Leaf { field, placeholder } => {
-                let mut block = comment_block(field, true, &indent);
-                let _ =
-                    write!(block, "#{indent}{}: {}", key(field.key()), shown(field, placeholder));
+            Entry::Leaf { field, placeholder, secret } => {
+                let mut block = comment_block(field, true, *secret, &indent);
+                let _ = write!(
+                    block,
+                    "#{indent}{}: {}",
+                    key(field.key()),
+                    shown(field, placeholder, *secret)
+                );
                 out.push(block);
             },
             Entry::Table { field, entries: children, .. } => {
-                let mut header = comment_block(field, false, &indent);
+                let mut header = comment_block(field, false, false, &indent);
                 let _ = write!(header, "#{indent}{}:", key(field.key()));
                 let start = out.len();
                 out.push(header);
@@ -373,8 +412,8 @@ fn json_object(entries: &[Entry], depth: usize) -> String {
     let mut members = Vec::new();
     for entry in entries {
         match entry {
-            Entry::Leaf { field, .. } => {
-                if let Some(literal) = displayed(field) {
+            Entry::Leaf { field, secret, .. } => {
+                if let Some(literal) = displayed(field, *secret) {
                     members.push(format!("{inner}{}: {literal}", quoted(field.key())));
                 }
             },

@@ -50,6 +50,46 @@ impl ConfigNode {
         Self::new(Value::Scalar(s.into()))
     }
 
+    /// A node holding a [`Value::Scalar`] that is recorded as spelled in the
+    /// source as a string, like a quoted value in TOML, JSON or YAML. Equal to
+    /// [`scalar`](Self::scalar) of the same text; only
+    /// [`is_string`](Self::is_string) tells them apart.
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    pub fn string(s: impl Into<Text>) -> Self {
+        Self::new(Value::Scalar(s.into().spelled(true)))
+    }
+
+    /// A node holding a [`Value::Scalar`] that is recorded as spelled in the
+    /// source without quotes, like a number, boolean or date. Equal to
+    /// [`scalar`](Self::scalar) of the same text; only
+    /// [`is_string`](Self::is_string) tells them apart.
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    pub fn bare(s: impl Into<Text>) -> Self {
+        Self::new(Value::Scalar(s.into().spelled(false)))
+    }
+
+    /// A scalar for a source that quoted it: [`string`](Self::string) when the
+    /// record is kept, else [`scalar`](Self::scalar).
+    #[cfg(any(feature = "toml", feature = "json", feature = "yaml", feature = "write"))]
+    #[inline(always)]
+    pub(crate) fn str_scalar(s: impl Into<Text>) -> Self {
+        #[cfg(any(feature = "write", feature = "inspect"))]
+        return Self::string(s);
+        #[cfg(not(any(feature = "write", feature = "inspect")))]
+        Self::scalar(s)
+    }
+
+    /// A scalar for a source that wrote it bare: [`bare`](Self::bare) when the
+    /// record is kept, else [`scalar`](Self::scalar).
+    #[cfg(any(feature = "toml", feature = "json", feature = "yaml", feature = "write"))]
+    #[inline(always)]
+    pub(crate) fn bare_scalar(s: impl Into<Text>) -> Self {
+        #[cfg(any(feature = "write", feature = "inspect"))]
+        return Self::bare(s);
+        #[cfg(not(any(feature = "write", feature = "inspect")))]
+        Self::scalar(s)
+    }
+
     /// A node holding [`Value::Array`].
     #[must_use]
     pub fn array(items: Vec<ConfigNode>) -> Self {
@@ -95,6 +135,20 @@ impl ConfigNode {
     pub fn as_str(&self) -> Option<&str> {
         match &self.value {
             Value::Scalar(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Whether the source spelled a scalar as a string (quoted) or without
+    /// quotes (a number, boolean, date or plain YAML scalar). `None` for a
+    /// node that is not a scalar and for a scalar nothing recorded: one built
+    /// with [`scalar`](Self::scalar), read from an environment variable or a
+    /// flag. Not part of equality.
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    #[must_use]
+    pub fn is_string(&self) -> Option<bool> {
+        match &self.value {
+            Value::Scalar(text) => text.is_string(),
             _ => None,
         }
     }

@@ -1,7 +1,19 @@
 //! Static description of a configuration type, used by help output, env lookup
 //! and warnings.
 
-#[cfg(any(feature = "inspect", feature = "secrets"))]
+#[cfg(any(feature = "write", feature = "inspect"))]
+use std::borrow::Cow;
+
+use crate::ConfigNode;
+#[cfg(feature = "write")]
+use crate::Value;
+#[cfg(feature = "write")]
+use crate::quote::{is_bare, quoted};
+#[cfg(any(
+    feature = "inspect",
+    feature = "secrets",
+    all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))
+))]
 use crate::{Table, Text};
 
 /// What a [`FromNode`](crate::FromNode) type accepts.
@@ -122,6 +134,8 @@ pub struct FieldInfo {
     flatten: bool,
     #[cfg(any(feature = "write", feature = "inspect"))]
     default_literal: Option<&'static str>,
+    #[cfg(feature = "write")]
+    default_node: fn() -> Option<ConfigNode>,
     #[cfg(any(feature = "write", feature = "inspect"))]
     optional: fn() -> bool,
     #[cfg(any(feature = "write", feature = "inspect"))]
@@ -152,6 +166,8 @@ impl FieldInfo {
             flatten: false,
             #[cfg(any(feature = "write", feature = "inspect"))]
             default_literal: None,
+            #[cfg(feature = "write")]
+            default_node: no_node,
             #[cfg(any(feature = "write", feature = "inspect"))]
             optional: never,
             #[cfg(any(feature = "write", feature = "inspect"))]
@@ -226,6 +242,23 @@ impl FieldInfo {
         #[cfg(any(feature = "write", feature = "inspect"))]
         {
             self.default_literal = Some(literal);
+        }
+        self
+    }
+
+    /// Set a function that evaluates the default and converts it with
+    /// [`ToNode`](crate::ToNode), `None` when the type has no conversion. Used
+    /// instead of the source text when a default is not a literal. Discarded
+    /// unless the `write` feature is on.
+    #[must_use]
+    #[cfg_attr(
+        not(feature = "write"),
+        allow(unused_mut, unused_variables, reason = "only `write` stores it")
+    )]
+    pub const fn default_node(mut self, node: fn() -> Option<ConfigNode>) -> Self {
+        #[cfg(feature = "write")]
+        {
+            self.default_node = node;
         }
         self
     }
@@ -379,14 +412,37 @@ impl FieldInfo {
         self.default_text
     }
 
-    /// Default value as a config literal.
+    /// Default value as a config literal: the one the derive wrote for a
+    /// literal default, else the one built from the evaluated default.
     #[cfg(any(feature = "write", feature = "inspect"))]
     #[cfg_attr(
         not(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))),
         allow(dead_code, reason = "read by the template renderer and the inspect module")
     )]
-    pub(crate) const fn literal_default(&self) -> Option<&'static str> {
-        self.default_literal
+    pub(crate) fn literal_default(&self) -> Option<Cow<'static, str>> {
+        if let Some(literal) = self.default_literal {
+            return Some(Cow::Borrowed(literal));
+        }
+        #[cfg(feature = "write")]
+        return literal_of(&(self.default_node)()?, self.shape()).map(Cow::Owned);
+        #[cfg(not(feature = "write"))]
+        None
+    }
+
+    /// The evaluated default as text for help: a scalar's text, or the
+    /// texts of a list of scalars in brackets.
+    #[cfg(feature = "write")]
+    #[cfg_attr(not(feature = "cli"), allow(dead_code, reason = "read by the help text"))]
+    pub(crate) fn default_node_text(&self) -> Option<String> {
+        let node = (self.default_node)()?;
+        match node.value() {
+            Value::Scalar(text) => Some(text.as_str().to_owned()),
+            Value::Array(items) => {
+                let texts: Option<Vec<&str>> = items.iter().map(ConfigNode::as_str).collect();
+                Some(format!("[{}]", texts?.join(", ")))
+            },
+            _ => None,
+        }
     }
 
     /// Whether a missing key loads without error.
@@ -412,16 +468,13 @@ impl FieldInfo {
         self.validators
     }
 
-    /// Whether tools must not change the key without an explicit opt-in.
+    /// Whether tools must not change the key without an explicit opt-in: the
+    /// field is marked `guarded`. A program that drops guarded keys from an
+    /// untrusted file can ask this instead of reading `schema` output.
+    /// Available with the `write` or `inspect` feature.
     #[cfg(any(feature = "write", feature = "inspect"))]
-    #[cfg_attr(
-        not(any(
-            feature = "inspect",
-            all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))
-        )),
-        allow(dead_code, reason = "read by the schema, the editor and the writer")
-    )]
-    pub(crate) const fn is_guarded(&self) -> bool {
+    #[must_use]
+    pub const fn is_guarded(&self) -> bool {
         matches!(self.access, Access::Guarded)
     }
 
@@ -456,7 +509,11 @@ impl FieldInfo {
     /// The key `table` stores this field under: its key, else an alias, with
     /// ASCII case ignored when the field is insensitive. A null value does not
     /// count as present.
-    #[cfg(any(feature = "inspect", feature = "secrets"))]
+    #[cfg(any(
+        feature = "inspect",
+        feature = "secrets",
+        all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))
+    ))]
     pub(crate) fn find_key<'t>(&self, table: &'t Table) -> Option<&'t Text> {
         std::iter::once(self.key)
             .chain(self.aliases.iter().copied())
@@ -515,6 +572,45 @@ impl FieldInfo {
 #[cfg(any(feature = "write", feature = "inspect"))]
 const fn never() -> bool {
     false
+}
+
+#[cfg(feature = "write")]
+const fn no_node() -> Option<ConfigNode> {
+    None
+}
+
+#[cfg(feature = "write")]
+fn peel(mut shape: Shape) -> Shape {
+    while let Shape::Optional(inner) = shape {
+        shape = inner();
+    }
+    shape
+}
+
+/// A default as a config literal: a number or boolean bare where the shape
+/// allows it, any other scalar as a quoted string, a list as `[a, b]`.
+/// `None` for anything that is not a scalar or a list of scalars.
+#[cfg(feature = "write")]
+fn literal_of(node: &ConfigNode, shape: Shape) -> Option<String> {
+    let shape = peel(shape);
+    let literal = |text: &str, shape: Shape| {
+        if is_bare(text, peel(shape)) { text.to_owned() } else { quoted(text) }
+    };
+    match node.value() {
+        Value::Scalar(text) => Some(literal(text, shape)),
+        Value::Array(items) => {
+            let inner = match shape {
+                Shape::List(inner) => inner(),
+                _ => Shape::Any,
+            };
+            let parts: Option<Vec<String>> = items
+                .iter()
+                .map(|item| item.as_str().map(|text| literal(text, inner)))
+                .collect();
+            Some(format!("[{}]", parts?.join(", ")))
+        },
+        _ => None,
+    }
 }
 
 /// Description of an enum type.

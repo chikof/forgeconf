@@ -7,12 +7,16 @@
 //! result and comparing it with the old tree plus the intended change, so a
 //! scanner that guesses wrong produces an error, never a damaged file.
 
+mod add;
+
 use std::fmt::Write;
-use std::fs;
 use std::ops::Range;
 use std::path::Path;
+use std::{fs, io};
 
+use self::add::add_key;
 use crate::format::{infer_from_extension, parse_source};
+use crate::suggest::suggest;
 use crate::write::{GUARDED, render_key, render_scalar, replace_file, same_value, strip_optional};
 use crate::{
     ConfigError,
@@ -34,8 +38,9 @@ use crate::{
 /// Edits a configuration file in place, keeping its comments, key order and
 /// layout.
 ///
-/// [`set`](Self::set) replaces one scalar value and [`migrate`](Self::migrate)
-/// renames the keys that fields list under `renamed_from`. Both touch only
+/// [`set`](Self::set) replaces one scalar value, or adds one that is absent,
+/// and [`migrate`](Self::migrate) renames the keys that fields list under
+/// `renamed_from`. Both touch only
 /// the bytes of the value or key they change. After each edit the result is
 /// parsed again and compared with the old tree plus the intended change, and
 /// [`set`](Self::set) also converts it into the type, so an edit that would
@@ -61,9 +66,12 @@ use crate::{
 /// # fn main() {}
 /// ```
 ///
-/// Limits: `set` addresses a key by its dotted path and replaces scalars
-/// only, and YAML block scalars (`|`, `>`) are refused. `migrate` follows
-/// struct fields, lists and maps; it does not look inside enum variants.
+/// Limits: `set` addresses a key by its dotted path and writes scalars
+/// only, and YAML block scalars (`|`, `>`) are refused. It adds a key only to
+/// a table that exists in the file, never creates the table, and cannot add
+/// to a TOML table that has no `[header]` of its own or to an inline table.
+/// `migrate` follows struct fields, lists and maps; it does not look inside
+/// enum variants.
 #[derive(Clone, Debug, Default)]
 pub struct Editor {
     format: Option<FileFormat>,
@@ -93,7 +101,22 @@ impl Editor {
     }
 
     /// Replace the scalar at the dotted path `key` in `text` with `value` and
-    /// return the new text. Only the bytes of that value change.
+    /// return the new text. A value that is present changes only in its own
+    /// bytes.
+    ///
+    /// A key that is absent is added to its table. If the table already holds
+    /// another spelling the field accepts (an alias, a `renamed_from` key, or
+    /// the same key in another case for an `insensitive` field), that key's
+    /// value is replaced instead. In TOML and YAML, when the
+    /// table holds the commented line a template wrote for it (`#key = ...`
+    /// or `#key: ...`, with a value that is valid or a placeholder such as
+    /// `<string>`), that line becomes the live line in place, so the
+    /// doc comments above it stay. A commented-out table (`#[tls]`, `#tls:`)
+    /// ends the table above it: nothing under it is enabled, and a new key goes
+    /// above it. Otherwise the key goes after the last key
+    /// of its table: before the first `[header]` for TOML root keys, at the
+    /// end of the mapping with its indentation for YAML, and as the last
+    /// member of the object for JSON.
     ///
     /// The value is written the way [`to_string`](crate::to_string) would
     /// write a field of that type: bare where the field wants a number or a
@@ -101,11 +124,16 @@ impl Editor {
     ///
     /// # Errors
     ///
-    /// An invalid-value error at the key path when the key is absent, holds a
-    /// table, array or null, is guarded and
-    /// [`allow_guarded`](Self::allow_guarded) was not called, when `value` is
-    /// not a scalar, when the field rejects the new value, or when the edit
-    /// could not be made safely. A syntax error when `text` does not parse.
+    /// An invalid-value error at the key path when the key holds a table,
+    /// array or null, is guarded and [`allow_guarded`](Self::allow_guarded)
+    /// was not called, when `value` is not a scalar, when the field rejects
+    /// the new value, or when the edit could not be made safely. The same
+    /// error at the table's path when the key is absent and the table that
+    /// should hold it is absent, commented out or not a table. An unknown-key
+    /// error, with a did-you-mean hint, when the key is absent and no field of
+    /// the struct that holds it accepts it. An invalid-value error when the key
+    /// has an empty segment. A syntax
+    /// error when `text` does not parse.
     pub fn set_str<T: FromNode>(
         &self,
         text: &str,
@@ -113,54 +141,113 @@ impl Editor {
         key: &str,
         value: &(impl ToNode + ?Sized),
     ) -> Result<String, ConfigError> {
+        self.set_text::<T>(text, format, "<string>", key, value)
+    }
+
+    /// [`set_str`](Self::set_str) with positions reported against `source`.
+    fn set_text<T: FromNode>(
+        &self,
+        text: &str,
+        format: FileFormat,
+        source: &str,
+        key: &str,
+        value: &(impl ToNode + ?Sized),
+    ) -> Result<String, ConfigError> {
         let segments: Vec<&str> = key.split('.').collect();
-        let fail = |message: &str| {
+        let path_at = |depth: usize, err: ConfigError| {
             segments
                 .iter()
+                .take(depth)
                 .rev()
-                .fold(ConfigError::invalid(message), |err, segment| err.at_key(segment))
+                .fold(err, |err, segment| err.at_key(segment))
         };
+        let fail_at = |depth: usize, message: &str| path_at(depth, ConfigError::invalid(message));
+        let fail = |message: &str| fail_at(segments.len(), message);
+        if segments.iter().any(|segment| segment.is_empty()) {
+            return Err(fail("the key has an empty segment"));
+        }
         let new = value.to_node();
         let Some(new_text) = new.as_str() else {
             return Err(fail(&format!("set needs a scalar value, found {}", new.kind())));
         };
-        let tree = parse_source(text, format, "<string>")?;
-        let Some(node) = segments.iter().try_fold(&tree, |node, key| node.get(key)) else {
-            return Err(fail("the key is not in the file; set only replaces an existing value"));
+        let Some((last, parents)) = segments.split_last() else {
+            return Err(fail("the key is empty"));
         };
-        let origin = node.origin().cloned();
-        let located = |err: ConfigError| err.with_origin(origin.as_ref());
-        if node.as_str().is_none() {
+        let tree = parse_source(text, format, source)?;
+        let target = Target::of(T::shape(), &tree, &segments);
+        let exact = segments.iter().try_fold(&tree, |node, key| node.get(key));
+        let table = match exact {
+            Some(_) => None,
+            None => Some(table_of(&tree, parents, &fail_at)?),
+        };
+        // The table may already hold the key under another spelling the field
+        // accepts.
+        let spelled = target.field.zip(table).and_then(|(field, table)| {
+            let table = table.as_table()?;
+            let key = field.find_key(table)?;
+            Some((key, table.get(key)?))
+        });
+        let found = exact.or(spelled.map(|(_, node)| node));
+        let held = spelled.map(|(key, _)| key.as_str().to_owned());
+        let anchor = found.or(table).unwrap_or(&tree);
+        let origin = anchor.origin().cloned();
+        // A position is given only for a key that is in the file. For an
+        // absent key the anchor is its table, or line 1, which says nothing
+        // about the key, and a refused new line exists only in the edited
+        // text.
+        let present = found.is_some();
+        let located = |err: ConfigError| match present {
+            true => err.with_origin(origin.as_ref()),
+            false => err,
+        };
+        if let (None, Some(info)) = (found, target.unknown) {
+            let mut names = Vec::new();
+            known_keys(info, &mut names);
+            let suggestion = suggest(last, names).map(str::to_owned);
+            let err = ConfigError::new(ErrorKind::UnknownKey { suggestion });
+            return Err(located(path_at(segments.len(), err)));
+        }
+        if let Some(node) = found.filter(|node| node.as_str().is_none()) {
             let message = format!("the key holds a {}; set only replaces a scalar", node.kind());
             return Err(located(fail(&message)));
         }
-        let target = Target::of(T::shape(), &tree, &segments);
         if target.guarded && !self.guarded {
             return Err(located(fail(GUARDED)));
         }
         let cannot =
             |why: &str| located(fail(&format!("the edit could not be made safely: {why}")));
 
-        let Some(start) = origin
-            .as_ref()
-            .and_then(|origin| offset(format, text, origin.line(), origin.column()))
-        else {
-            return Err(cannot("the position of the value is unknown"));
+        let shown = render_scalar(format, new_text, target.shape);
+        let out = if found.is_some() {
+            let Some(start) = origin
+                .as_ref()
+                .and_then(|origin| offset(format, text, origin.line(), origin.column()))
+            else {
+                return Err(cannot("the position of the value is unknown"));
+            };
+            let end = scalar_end(format, text, start).map_err(cannot)?;
+            let (Some(head), Some(tail)) = (text.get(..start), text.get(end..)) else {
+                return Err(cannot("the value lies outside the text"));
+            };
+            let mut out = String::with_capacity(text.len() + shown.len());
+            out.push_str(head);
+            out.push_str(&shown);
+            out.push_str(tail);
+            out
+        } else {
+            let anchor = origin
+                .as_ref()
+                .and_then(|origin| offset(format, text, origin.line(), origin.column()));
+            add_key(format, text, parents, anchor, &render_key(format, last), &shown)
+                .map_err(cannot)?
         };
-        let end = scalar_end(format, text, start).map_err(cannot)?;
-        let (Some(head), Some(tail)) = (text.get(..start), text.get(end..)) else {
-            return Err(cannot("the value lies outside the text"));
-        };
-        let mut out = String::with_capacity(text.len() + new_text.len() + 2);
-        out.push_str(head);
-        out.push_str(&render_scalar(format, new_text, target.shape));
-        out.push_str(tail);
 
-        let reparsed = parse_source(&out, format, "<string>")
-            .map_err(|_| cannot("the result does not parse"))?;
+        let reparsed =
+            parse_source(&out, format, source).map_err(|_| cannot("the result does not parse"))?;
         let mut expected = tree;
-        if !replace_scalar(&mut expected, &segments, new_text) || !same_value(&expected, &reparsed)
-        {
+        let mut stored = parents.to_vec();
+        stored.push(held.as_deref().unwrap_or(last));
+        if !put_scalar(&mut expected, &stored, new_text) || !same_value(&expected, &reparsed) {
             return Err(cannot("another value would change"));
         }
         if let Err(err) = T::from_node(&reparsed) {
@@ -170,7 +257,7 @@ impl Editor {
                 .into_iter()
                 .find(|leaf| leaf.path() == key || leaf.path() == target.canonical);
             if let Some(hit) = hit {
-                return Err(hit);
+                return Err(if present { hit } else { hit.without_origin() });
             }
         }
         Ok(out)
@@ -178,13 +265,14 @@ impl Editor {
 
     /// [`set_str`](Self::set_str) on the file at `path`, written back through
     /// a temporary file that is renamed over it, as
-    /// [`save`](crate::Writer::save) does.
+    /// [`save`](crate::Writer::save) does. A file that does not exist is
+    /// treated as empty and created; its directory must exist.
     ///
     /// # Errors
     ///
     /// The errors of [`set_str`](Self::set_str), an unsupported error when the
-    /// format cannot be inferred, an I/O error when the file cannot be read,
-    /// and [`ErrorKind::Write`] when it cannot be written.
+    /// format cannot be inferred, an I/O error when the file exists and cannot
+    /// be read, and [`ErrorKind::Write`] when it cannot be written.
     pub fn set<T: FromNode>(
         &self,
         path: impl AsRef<Path>,
@@ -192,8 +280,24 @@ impl Editor {
         value: &(impl ToNode + ?Sized),
     ) -> Result<(), ConfigError> {
         let path = path.as_ref();
-        let (text, format) = self.read(path)?;
-        let out = self.set_str::<T>(&text, format, key, value)?;
+        let format = self.format_of(path)?;
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            // An empty JSON document is an empty object, not empty text.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => String::from(match format {
+                #[cfg(feature = "toml")]
+                FileFormat::Toml => "",
+                #[cfg(feature = "yaml")]
+                FileFormat::Yaml => "",
+                #[cfg(feature = "json")]
+                FileFormat::Json => "{}\n",
+            }),
+            Err(source) => {
+                return Err(ConfigError::new(ErrorKind::Io { path: path.to_path_buf(), source }));
+            },
+        };
+        let source = path.display().to_string();
+        let out = self.set_text::<T>(&text, format, &source, key, value)?;
         write_back(path, &out)
     }
 
@@ -215,7 +319,18 @@ impl Editor {
         text: &str,
         format: FileFormat,
     ) -> Result<(String, Vec<(String, String)>), ConfigError> {
-        let tree = parse_source(text, format, "<string>")?;
+        self.migrate_text::<T>(text, format, "<string>")
+    }
+
+    /// [`migrate_str`](Self::migrate_str) with positions reported against
+    /// `source`.
+    fn migrate_text<T: FromNode>(
+        &self,
+        text: &str,
+        format: FileFormat,
+        source: &str,
+    ) -> Result<(String, Vec<(String, String)>), ConfigError> {
+        let tree = parse_source(text, format, source)?;
         let mut walker = Walker { renames: Vec::new(), errors: Vec::new() };
         walker.node(T::shape(), &tree, &mut Vec::new(), &mut Vec::new());
         let Walker { renames, mut errors } = walker;
@@ -245,8 +360,8 @@ impl Editor {
         let Some(out) = apply(text, edits) else {
             return Err(cannot("the edits overlap"));
         };
-        let reparsed = parse_source(&out, format, "<string>")
-            .map_err(|_| cannot("the result does not parse"))?;
+        let reparsed =
+            parse_source(&out, format, source).map_err(|_| cannot("the result does not parse"))?;
         let mut expected = tree.clone();
         for rename in renames.iter().rev() {
             if rename.apply_to(&mut expected).is_none() {
@@ -279,22 +394,26 @@ impl Editor {
     ) -> Result<Vec<(String, String)>, ConfigError> {
         let path = path.as_ref();
         let (text, format) = self.read(path)?;
-        let (out, pairs) = self.migrate_str::<T>(&text, format)?;
+        let source = path.display().to_string();
+        let (out, pairs) = self.migrate_text::<T>(&text, format, &source)?;
         if !pairs.is_empty() {
             write_back(path, &out)?;
         }
         Ok(pairs)
     }
 
+    fn format_of(&self, path: &Path) -> Result<FileFormat, ConfigError> {
+        match self.format {
+            Some(format) => Ok(format),
+            None => infer_from_extension(path),
+        }
+    }
+
     fn read(&self, path: &Path) -> Result<(String, FileFormat), ConfigError> {
         let text = fs::read_to_string(path).map_err(|source| {
             ConfigError::new(ErrorKind::Io { path: path.to_path_buf(), source })
         })?;
-        let format = match self.format {
-            Some(format) => format,
-            None => infer_from_extension(path)?,
-        };
-        Ok((text, format))
+        Ok((text, self.format_of(path)?))
     }
 }
 
@@ -332,6 +451,10 @@ struct Target {
     /// The path with every key spelled as the field declares it, which is how
     /// conversion errors name it.
     canonical: String,
+    /// The field the whole path addresses, when it is a struct field.
+    field: Option<&'static FieldInfo>,
+    /// The struct whose fields do not include the last segment.
+    unknown: Option<&'static StructInfo>,
 }
 
 impl Target {
@@ -342,6 +465,8 @@ impl Target {
             shape: Shape::Any,
             guarded: false,
             canonical: String::new(),
+            field: None,
+            unknown: None,
         };
         target.walk(root, Some(tree), segments);
         target
@@ -364,11 +489,19 @@ impl Target {
         match shape {
             Shape::Struct(info) => match find_field(info, segment, &mut self.guarded) {
                 Some(field) => {
+                    if rest.is_empty() {
+                        self.field = Some(field);
+                    }
                     self.guarded |= field.is_guarded();
                     self.push(field.key());
                     self.walk(field.shape(), child, rest);
                 },
-                None => self.other(segment, rest),
+                None => {
+                    if rest.is_empty() && !takes_any_key(info) {
+                        self.unknown = Some(info);
+                    }
+                    self.other(segment, rest);
+                },
             },
             Shape::Map(value) => {
                 self.push(segment);
@@ -423,6 +556,8 @@ impl Target {
                 shape: Shape::Any,
                 guarded: self.guarded,
                 canonical: self.canonical.clone(),
+                field: None,
+                unknown: None,
             };
             sub.walk(payload, None, segments);
             guarded |= sub.guarded;
@@ -464,15 +599,74 @@ fn find_field(
     None
 }
 
-fn replace_scalar(root: &mut ConfigNode, segments: &[&str], text: &str) -> bool {
+/// Whether a key that no field names can still be read: a flattened field
+/// that is not a struct (a map or an untyped value) takes the rest.
+fn takes_any_key(info: &'static StructInfo) -> bool {
+    info.fields()
+        .iter()
+        .filter(|field| field.is_flatten())
+        .any(|field| match strip_optional(field.shape()) {
+            Shape::Struct(inner) => takes_any_key(inner),
+            _ => true,
+        })
+}
+
+/// Every key the fields of `info` accept, through flattened structs.
+fn known_keys(info: &'static StructInfo, out: &mut Vec<&'static str>) {
+    for field in info.fields() {
+        match strip_optional(field.shape()) {
+            Shape::Struct(inner) if field.is_flatten() => known_keys(inner, out),
+            _ if field.is_flatten() => {},
+            _ => {
+                out.push(field.key());
+                out.extend_from_slice(field.alias_keys());
+            },
+        }
+    }
+}
+
+/// Put the scalar `text` at the dotted path `segments`, which may be a new key
+/// of an existing table.
+fn put_scalar(root: &mut ConfigNode, segments: &[&str], text: &str) -> bool {
+    let Some((last, parents)) = segments.split_last() else { return false };
     let mut node = root;
-    for key in segments {
+    for key in parents {
         let Value::Table(table) = &mut node.value else { return false };
         let Some(next) = table.get_mut(*key) else { return false };
         node = next;
     }
-    node.value = Value::Scalar(Text::from(text));
+    let Value::Table(table) = &mut node.value else { return false };
+    table.insert(Text::from(*last), ConfigNode::scalar(text));
     true
+}
+
+/// The table at `parents` below `tree`, or an error naming the first segment
+/// that is absent or does not hold a table.
+fn table_of<'t>(
+    tree: &'t ConfigNode,
+    parents: &[&str],
+    fail_at: &impl Fn(usize, &str) -> ConfigError,
+) -> Result<&'t ConfigNode, ConfigError> {
+    if tree.as_table().is_none() {
+        return Err(fail_at(0, "the file does not hold a table"));
+    }
+    let mut node = tree;
+    for (depth, segment) in parents.iter().enumerate() {
+        match node.get(segment) {
+            Some(next) if next.as_table().is_some() => node = next,
+            Some(next) => {
+                let message =
+                    format!("the key holds a {}; set only adds a key to a table", next.kind());
+                return Err(fail_at(depth + 1, &message).with_origin(next.origin()));
+            },
+            None => {
+                let message = "the table is not in the file, or is commented out; set only adds a \
+                               key to a table that exists";
+                return Err(fail_at(depth + 1, message));
+            },
+        }
+    }
+    Ok(node)
 }
 
 /// Byte offset of the 1-based `line` and character `column`. JSON and YAML
@@ -1024,17 +1218,23 @@ fn toml_header_edits(text: &str, parents: &[&str], old: &str, key: &str, out: &m
     }
 }
 
-/// The span of `old` in the header on `line` (which starts at byte `base`),
-/// when the key parts before it are `parents`.
+/// The key parts of a table header with their spans, and whether it opens an
+/// array of tables.
 #[cfg(feature = "toml")]
-fn header_part(line: &str, base: usize, parents: &[&str], old: &str) -> Option<Range<usize>> {
+type Header<'t> = (Vec<(&'t str, Range<usize>)>, bool);
+
+/// The key parts of the `[header]` or `[[header]]` on `line` (which starts at
+/// byte `base`), each with its span, and whether it is a `[[header]]`.
+#[cfg(feature = "toml")]
+fn header_parts(line: &str, base: usize) -> Option<Header<'_>> {
     let bytes = line.as_bytes();
     let blank = |i: usize| matches!(bytes.get(i), Some(b' ' | b'\t'));
     let mut i = bytes.iter().position(|b| !matches!(b, b' ' | b'\t'))?;
     if bytes.get(i) != Some(&b'[') {
         return None;
     }
-    i += if bytes.get(i + 1) == Some(&b'[') { 2 } else { 1 };
+    let array = bytes.get(i + 1) == Some(&b'[');
+    i += if array { 2 } else { 1 };
     let mut parts: Vec<(&str, Range<usize>)> = Vec::new();
     loop {
         while blank(i) {
@@ -1073,6 +1273,14 @@ fn header_part(line: &str, base: usize, parents: &[&str], old: &str) -> Option<R
     if bytes.get(i) != Some(&b']') {
         return None;
     }
+    Some((parts, array))
+}
+
+/// The span of `old` in the header on `line` (which starts at byte `base`),
+/// when the key parts before it are `parents`.
+#[cfg(feature = "toml")]
+fn header_part(line: &str, base: usize, parents: &[&str], old: &str) -> Option<Range<usize>> {
+    let (parts, _) = header_parts(line, base)?;
     let (name, span) = parts.get(parents.len())?;
     let prefix = parts
         .iter()

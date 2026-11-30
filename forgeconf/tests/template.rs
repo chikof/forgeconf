@@ -75,8 +75,7 @@ const TOML: &str = r#"# App settings.
 # Required.
 #database_url = <string>
 
-# Default: Duration::from_secs(5)
-#timeout = <duration>
+#timeout = "5s"
 
 #tags = [<string>]
 
@@ -95,7 +94,7 @@ const TOML: &str = r#"# App settings.
 # Open connections allowed.
 #max_conn = 100
 
-[server]
+#[server]
 # Bind host.
 #host = "localhost"
 
@@ -121,8 +120,7 @@ fn yaml_template_matches() {
 # Required.
 #database_url: <string>
 
-# Default: Duration::from_secs(5)
-#timeout: <duration>
+#timeout: "5s"
 
 #tags: [<string>]
 
@@ -159,10 +157,8 @@ fn yaml_template_matches() {
 fn json_template_matches() {
     let expected = r#"{
   "port": 8080,
-  "max_conn": 100,
-  "server": {
-    "host": "localhost"
-  }
+  "timeout": "5s",
+  "max_conn": 100
 }
 "#;
     let text = template::<App>(FileFormat::Json);
@@ -404,4 +400,108 @@ fn template_with_schema_uses_only_the_first_line_of_the_path() {
             "{path:?}"
         );
     }
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn check_template_accepts_the_schema_line_in_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marked.toml");
+    let text = forgeconf::template_with_schema::<Marked>(FileFormat::Toml, "marked.schema.json");
+    std::fs::write(&path, &text).unwrap();
+    forgeconf::check_template::<Marked>(&path).unwrap();
+
+    std::fs::write(&path, text.replace("#code = \"abc\"", "#code = \"xyz\"")).unwrap();
+    let err = forgeconf::check_template::<Marked>(&path).unwrap_err();
+    assert!(err.to_string().contains("at line 10"), "{err}");
+
+    std::fs::write(&path, text.replacen("\n\n", "\n", 1)).unwrap();
+    let err = forgeconf::check_template::<Marked>(&path).unwrap_err();
+    assert!(err.to_string().contains("at line 2"), "{err}");
+}
+
+#[cfg(feature = "yaml")]
+#[test]
+fn check_template_accepts_the_schema_line_in_yaml() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marked.yaml");
+    let text = forgeconf::template_with_schema::<Marked>(FileFormat::Yaml, "marked.schema.json");
+    std::fs::write(&path, &text).unwrap();
+    forgeconf::check_template::<Marked>(&path).unwrap();
+
+    std::fs::write(&path, format!("{text}extra\n")).unwrap();
+    let err = forgeconf::check_template::<Marked>(&path).unwrap_err();
+    let line = text.lines().count() + 1;
+    assert!(err.to_string().contains(&format!("at line {line}")), "{err}");
+}
+
+#[allow(dead_code, reason = "only the generated template is checked")]
+#[derive(Config, Debug)]
+struct Lazy {
+    /// Model name.
+    #[config(default = "x")]
+    model: String,
+}
+
+#[allow(dead_code, reason = "only the generated template is checked")]
+#[derive(Config, Debug)]
+struct Holder {
+    /// Provider settings.
+    lazy: Lazy,
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn a_table_of_defaults_is_not_required_in_the_toml_template() {
+    assert_eq!(
+        template::<Holder>(FileFormat::Toml),
+        "# Provider settings.\n#[lazy]\n# Model name.\n#model = \"x\"\n"
+    );
+}
+
+fn make_key() -> String {
+    "s3cr3t-from-fn".to_owned()
+}
+
+#[derive(Config, Debug)]
+#[allow(dead_code, reason = "only the template is checked")]
+struct Keys {
+    #[config(default = make_key())]
+    key: String,
+    #[config(default = "lit-secret")]
+    lit: String,
+}
+
+#[allow(dead_code, reason = "only the template is checked")]
+#[derive(Config)]
+struct Sealed {
+    #[config(sensitive)]
+    inner: Keys,
+}
+
+#[allow(dead_code, reason = "only the template is checked")]
+#[derive(Config)]
+struct SealedFlat {
+    #[config(sensitive, flatten)]
+    inner: Keys,
+}
+
+#[test]
+fn template_shows_no_default_below_a_sensitive_table() {
+    for format in [
+        #[cfg(feature = "toml")]
+        FileFormat::Toml,
+        #[cfg(feature = "yaml")]
+        FileFormat::Yaml,
+        #[cfg(feature = "json")]
+        FileFormat::Json,
+    ] {
+        for text in [template::<Sealed>(format), template::<SealedFlat>(format)] {
+            for leaked in ["s3cr3t", "lit-secret", "make_key"] {
+                assert!(!text.contains(leaked), "{leaked} leaked in {text}");
+            }
+        }
+    }
+    #[cfg(feature = "toml")]
+    assert_eq!(template::<SealedFlat>(FileFormat::Toml), "#key = <string>\n\n#lit = <string>\n");
 }

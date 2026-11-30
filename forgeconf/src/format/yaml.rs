@@ -378,7 +378,7 @@ impl Parser<'_> {
                 self.single_line_key(&origin)?;
                 return Ok(Head::Key(Text::from(text), origin));
             }
-            return Ok(Head::Scalar(ConfigNode::scalar(text).with_origin(origin)));
+            return Ok(Head::Scalar(ConfigNode::str_scalar(text).with_origin(origin)));
         }
         if let Some(key) = self.plain_key()? {
             return Ok(Head::Key(key, origin));
@@ -456,7 +456,7 @@ impl Parser<'_> {
             Some(b'{') => self.flow_map(parent),
             Some(b'"' | b'\'') => {
                 let origin = self.cur.origin();
-                Ok(ConfigNode::scalar(self.quoted(parent)?).with_origin(origin))
+                Ok(ConfigNode::str_scalar(self.quoted(parent)?).with_origin(origin))
             },
             Some(b'|' | b'>') if flow => Err(self
                 .cur
@@ -819,7 +819,7 @@ impl Parser<'_> {
                 text.extend(repeat_n('\n', trailing));
             },
         }
-        Ok(ConfigNode::scalar(text).with_origin(origin))
+        Ok(ConfigNode::str_scalar(text).with_origin(origin))
     }
 
     // ---- flow collections -----------------------------------------------
@@ -928,7 +928,7 @@ impl Parser<'_> {
         self.flow_ws(parent)?;
         if self.cur.peek() != Some(b':') {
             return Ok(if quoted {
-                ConfigNode::scalar(key).with_origin(origin)
+                ConfigNode::str_scalar(key).with_origin(origin)
             } else {
                 plain_node(key, origin)
             });
@@ -1033,7 +1033,7 @@ fn plain_node(text: Text, origin: Origin) -> ConfigNode {
     let node = if matches!(&*text, "" | "~" | "null" | "Null" | "NULL") {
         ConfigNode::null()
     } else {
-        ConfigNode::scalar(text)
+        ConfigNode::bare_scalar(text)
     };
     node.with_origin(origin)
 }

@@ -497,9 +497,17 @@ pub(crate) fn field_info(field: &FieldDef) -> TokenStream {
     if let Some(DefaultSpec::Expr(expr)) = &attrs.default {
         let text = default_text(expr);
         info = quote!(#info.default_text(#text));
-        if let Some(literal) = config_literal(expr) {
-            info = quote!(#info.default_literal(#literal));
-        }
+        info = match config_literal(expr) {
+            Some(literal) => quote!(#info.default_literal(#literal)),
+            None => quote! {
+                #info.default_node(|| {
+                    #[allow(unused_imports)]
+                    use ::forgeconf::__private::{ViaNone as _, ViaToNode as _};
+                    let __value: #ty = #expr;
+                    (&::forgeconf::__private::Probe(&__value)).node()
+                })
+            },
+        };
     }
     info = if attrs.default.is_some() {
         quote!(#info.optional(|| true))
@@ -673,6 +681,16 @@ fn named_struct(input: &DeriveInput, named: &FieldsNamed, errors: &mut Errors) -
             }
 
             #owned
+
+            // A struct field that is absent loads from an empty table when it
+            // can, so a table of defaults needs no entry in the file. Kept out
+            // of line: inlined, it grows the field helper that every present
+            // key also runs through.
+            #[cold]
+            #[inline(never)]
+            fn from_missing() -> ::core::option::Option<Self> {
+                <Self as ::forgeconf::FromNode>::from_node(&::forgeconf::ConfigNode::null()).ok()
+            }
 
             fn shape() -> ::forgeconf::Shape {
                 #statics

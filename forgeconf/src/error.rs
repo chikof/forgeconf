@@ -158,6 +158,15 @@ impl ConfigError {
         self
     }
 
+    /// Drop the position. For an error about text that exists only in an
+    /// edited copy, where a line number would point at something else on disk.
+    #[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
+    #[must_use]
+    pub(crate) fn without_origin(mut self) -> Self {
+        self.0.origin = None;
+        self
+    }
+
     /// Replace every offending value in the report with `***`.
     #[must_use]
     pub fn redacted(mut self) -> Self {

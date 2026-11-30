@@ -187,7 +187,11 @@ impl<T: FromNode> Loader<T> {
     }
 
     /// Like [`cli`](Loader::cli) with explicit arguments. `args` is the full
-    /// argv, so the first item is the program name. Meant for tests.
+    /// argv, so the first item is the program name: it is skipped when
+    /// reading flags and is the text shown after `Usage:` in the help, before
+    /// ` [OPTIONS]`. A caller can pass `"app run [PROMPT]"` to show a
+    /// subcommand and its arguments there. A name with `/` in it shows only
+    /// what follows the last `/`.
     #[must_use]
     pub fn cli_args<I>(mut self, args: I) -> Self
     where

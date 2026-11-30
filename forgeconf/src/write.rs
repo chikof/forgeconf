@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crate::format::{infer_from_extension, parse_source};
-use crate::quote::push_quoted;
+use crate::quote::{is_bare, is_bool, is_number, push_quoted};
 #[cfg(any(feature = "toml", feature = "yaml"))]
 use crate::template::bare_key;
 use crate::{
@@ -62,6 +62,8 @@ pub struct Writer {
     format: Option<FileFormat>,
     sensitive: bool,
     guarded: bool,
+    #[cfg_attr(not(feature = "json"), allow(dead_code, reason = "only the JSON writer reads it"))]
+    compact: bool,
 }
 
 impl Writer {
@@ -73,6 +75,7 @@ impl Writer {
             format: None,
             sensitive: false,
             guarded: false,
+            compact: false,
         }
     }
 
@@ -98,6 +101,14 @@ impl Writer {
         self
     }
 
+    /// Write JSON on one line, with no space after `:` or `,`, ending in a
+    /// single newline. TOML and YAML ignore it. Off by default.
+    #[must_use]
+    pub const fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
     /// Render `value` as `format`.
     ///
     /// Keys follow the declaration order of `T`'s fields, leaf values before
@@ -106,6 +117,11 @@ impl Writer {
     /// expects one. Absent optional values are left out. The text ends with a
     /// single newline; an empty top-level table gives an empty string, or
     /// `{}` for JSON.
+    ///
+    /// A value of no known type, such as a [`ConfigNode`] field, keeps the
+    /// spelling [`is_string`](ConfigNode::is_string) records: a string is
+    /// quoted, a bare scalar is written bare when the format allows it.
+    /// Without a record the text is guessed: numbers and booleans are bare.
     ///
     /// # Errors
     ///
@@ -177,7 +193,7 @@ impl Writer {
             #[cfg(feature = "toml")]
             FileFormat::Toml => toml(&item),
             #[cfg(feature = "json")]
-            FileFormat::Json => Ok(json(&item)),
+            FileFormat::Json => Ok(json(&item, self.compact)),
             #[cfg(feature = "yaml")]
             FileFormat::Yaml => Ok(yaml(&item)),
         }
@@ -291,61 +307,15 @@ pub(crate) fn strip_optional(mut shape: Shape) -> Shape {
     shape
 }
 
-/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`, the number grammar all
-/// three formats share.
-fn is_number(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let digits = |from: usize| {
-        bytes
-            .iter()
-            .skip(from)
-            .take_while(|b| b.is_ascii_digit())
-            .count()
-    };
-    let mut end = usize::from(bytes.first() == Some(&b'-'));
-    match bytes.get(end) {
-        Some(b'0') => end += 1,
-        Some(b'1'..=b'9') => end += 1 + digits(end + 1),
-        _ => return false,
-    }
-    if bytes.get(end) == Some(&b'.') {
-        match digits(end + 1) {
-            0 => return false,
-            n => end += 1 + n,
-        }
-    }
-    if matches!(bytes.get(end), Some(b'e' | b'E')) {
-        end += 1;
-        if matches!(bytes.get(end), Some(b'+' | b'-')) {
-            end += 1;
-        }
-        match digits(end) {
-            0 => return false,
-            n => end += n,
-        }
-    }
-    end == bytes.len()
-}
-
-fn is_bool(text: &str) -> bool {
-    text == "true" || text == "false"
-}
-
 /// Scalars are text, so a bare `8080` and a quoted `"8080"` load the same;
 /// quoting is only needed to keep text that looks like a number or a boolean
 /// from being read as something else by a type that wants a string.
 fn scalar(text: &str, shape: Shape) -> Item<'_> {
-    let bare = match shape {
-        Shape::Bool => is_bool(text),
-        Shape::Scalar("string" | "char" | "path") => false,
-        Shape::Scalar(_) => is_number(text),
-        _ => is_bool(text) || is_number(text),
-    };
-    if bare { Item::Bare(text) } else { Item::Str(text) }
+    if is_bare(text, shape) { Item::Bare(text) } else { Item::Str(text) }
 }
 
 /// The message for a change to a guarded key.
-pub(crate) const GUARDED: &str = "guarded key would change; call `allow_guarded` to permit it";
+pub(crate) const GUARDED: &str = "guarded key would change; it needs an explicit opt-in";
 
 /// `text` as it is written for a field of `shape`, in `format`.
 pub(crate) fn render_scalar(format: FileFormat, text: &str, shape: Shape) -> String {
@@ -674,7 +644,12 @@ impl Walk {
         let shape = strip_optional(shape);
         match node.value() {
             Value::Null => Item::Null,
-            Value::Scalar(text) => scalar(text, shape),
+            Value::Scalar(text) => match (shape, node.is_string()) {
+                // Only a value of no known type keeps the spelling it had.
+                (Shape::Any, Some(true)) => Item::Str(text),
+                (Shape::Any, Some(false)) => Item::Bare(text),
+                _ => scalar(text, shape),
+            },
             Value::Array(items) => {
                 let inner = match shape {
                     Shape::List(inner) => inner(),
@@ -831,6 +806,17 @@ fn toml(root: &Item<'_>) -> Result<String, ConfigError> {
     Ok(out)
 }
 
+/// Whether a bare scalar of no known type can stand unquoted in TOML: a
+/// number or boolean it keeps as written, or a date or time.
+#[cfg(feature = "toml")]
+fn toml_plain(text: &str) -> bool {
+    if is_bool(text) || is_number(text) {
+        toml_bare(text)
+    } else {
+        crate::format::valid_datetime(text.as_bytes())
+    }
+}
+
 /// Leaf values and arrays first, since a `[header]` ends the table's own
 /// keys, then each sub-table under its dotted header.
 #[cfg(feature = "toml")]
@@ -876,7 +862,7 @@ fn toml_value(out: &mut String, item: &Item<'_>) -> Result<(), ConfigError> {
         Item::Null => {
             return Err(ConfigError::invalid("TOML cannot represent a null value"));
         },
-        Item::Bare(text) if toml_bare(text) => out.push_str(text),
+        Item::Bare(text) if toml_plain(text) => out.push_str(text),
         Item::Bare(text) | Item::Str(text) => push_quoted(out, text),
         Item::Array(items) => {
             out.push('[');
@@ -906,47 +892,54 @@ fn toml_value(out: &mut String, item: &Item<'_>) -> Result<(), ConfigError> {
 }
 
 #[cfg(feature = "json")]
-fn json(root: &Item<'_>) -> String {
+fn json(root: &Item<'_>, compact: bool) -> String {
     let mut out = String::new();
-    json_value(&mut out, root, 0);
+    json_value(&mut out, root, 0, compact);
     out.push('\n');
     out
 }
 
+/// Start a new indented line, unless the output is compact.
 #[cfg(feature = "json")]
-fn json_value(out: &mut String, item: &Item<'_>, depth: usize) {
+fn json_break(out: &mut String, depth: usize, compact: bool) {
+    if !compact {
+        out.push('\n');
+        push_indent(out, depth);
+    }
+}
+
+#[cfg(feature = "json")]
+fn json_value(out: &mut String, item: &Item<'_>, depth: usize, compact: bool) {
     match item {
         Item::Null => out.push_str("null"),
-        Item::Bare(text) => out.push_str(text),
-        Item::Str(text) => push_quoted(out, text),
+        Item::Bare(text) if is_bool(text) || is_number(text) => out.push_str(text),
+        Item::Bare(text) | Item::Str(text) => push_quoted(out, text),
         Item::Array(items) if items.is_empty() => out.push_str("[]"),
         Item::Array(items) => {
-            out.push_str("[\n");
+            out.push('[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    out.push_str(",\n");
+                    out.push(',');
                 }
-                push_indent(out, depth + 1);
-                json_value(out, item, depth + 1);
+                json_break(out, depth + 1, compact);
+                json_value(out, item, depth + 1, compact);
             }
-            out.push('\n');
-            push_indent(out, depth);
+            json_break(out, depth, compact);
             out.push(']');
         },
         Item::Table(entries) if entries.is_empty() => out.push_str("{}"),
         Item::Table(entries) => {
-            out.push_str("{\n");
+            out.push('{');
             for (index, (key, item)) in entries.iter().enumerate() {
                 if index > 0 {
-                    out.push_str(",\n");
+                    out.push(',');
                 }
-                push_indent(out, depth + 1);
+                json_break(out, depth + 1, compact);
                 push_quoted(out, key);
-                out.push_str(": ");
-                json_value(out, item, depth + 1);
+                out.push_str(if compact { ":" } else { ": " });
+                json_value(out, item, depth + 1, compact);
             }
-            out.push('\n');
-            push_indent(out, depth);
+            json_break(out, depth, compact);
             out.push('}');
         },
     }
@@ -980,8 +973,8 @@ fn yaml(root: &Item<'_>) -> String {
 fn yaml_inline(out: &mut String, item: &Item<'_>) {
     match item {
         Item::Null => out.push_str("null"),
-        Item::Bare(text) => out.push_str(text),
-        Item::Str(text) => push_quoted(out, text),
+        Item::Bare(text) if is_bool(text) || is_number(text) => out.push_str(text),
+        Item::Bare(text) | Item::Str(text) => push_quoted(out, text),
         Item::Array(_) => out.push_str("[]"),
         Item::Table(_) => out.push_str("{}"),
     }

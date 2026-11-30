@@ -117,9 +117,12 @@ fn unit_values(shape: Shape) -> Option<Vec<&'static str>> {
     }
 }
 
-/// Whether a missing key still loads.
-fn has_default(field: &FieldInfo) -> bool {
-    field.default_value().is_some() || field.literal_default().is_some() || field.is_optional()
+/// Whether a missing key still loads. A secret field's default is never
+/// evaluated, so only its recorded source text counts for it.
+fn has_default(field: &FieldInfo, secret: bool) -> bool {
+    field.default_value().is_some()
+        || field.is_optional()
+        || (!secret && field.literal_default().is_some())
 }
 
 /// What only the walk over leaves knows: the effective variable and flag.
@@ -267,10 +270,10 @@ fn field_entry(
     let mut entry = Obj::new();
     entry.string("path", path);
     entry.string("type", type_label(shape));
-    entry.bool("required", !has_default(field));
+    entry.bool("required", !has_default(field, secret));
     if !secret {
         match (field.literal_default(), field.default_value()) {
-            (Some(literal), _) => entry.raw("default", literal),
+            (Some(literal), _) => entry.raw("default", &literal),
             (None, Some(expr)) => entry.string("default_expr", expr),
             (None, None) => {},
         }
@@ -420,7 +423,7 @@ fn collect_properties(
             continue;
         }
         properties.raw(field.key(), &field_schema(field, shape, secret));
-        if !has_default(field) {
+        if !has_default(field, secret || field.is_sensitive()) {
             required.push(field.key());
         }
     }
@@ -435,7 +438,7 @@ fn field_schema(field: &FieldInfo, shape: Shape, secret: bool) -> String {
     }
     if !secret {
         if let Some(literal) = field.literal_default() {
-            obj.raw("default", literal);
+            obj.raw("default", &literal);
         }
     }
     if field.deprecation().is_some() {
@@ -639,7 +642,7 @@ fn leaf_entry(
             let value = (!secret).then(|| render(node, shape));
             (value, node.origin().map_or("unknown", Origin::source), node.origin())
         },
-        None => match (literal_text(field), field.default_value()) {
+        None => match (if secret { None } else { literal_text(field) }, field.default_value()) {
             (Some(text), _) => (Some(text), "default", None),
             (None, Some(text)) => {
                 expr = Some(text);
@@ -679,7 +682,7 @@ fn literal_text(field: &FieldInfo) -> Option<String> {
     let literal = field.literal_default()?;
     Some(match literal.strip_prefix('"').and_then(|l| l.strip_suffix('"')) {
         Some(body) => unescape(body),
-        None => literal.to_owned(),
+        None => literal.into_owned(),
     })
 }
 
