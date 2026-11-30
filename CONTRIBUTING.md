@@ -27,6 +27,16 @@ cargo test
 
 No additional tooling is required; everything builds with the stable toolchain.
 
+## Releasing
+
+`scripts/release.sh` automates version bumps, changelog generation, tagging and pushes. It needs `cargo set-version` (`cargo install cargo-edit`), `git-cliff`, and the nightly toolchain for formatting next to stable.
+
+```bash
+./scripts/release.sh 1.0.1
+```
+
+The script checks that the working tree is clean, bumps every crate in the workspace, regenerates `CHANGELOG.md` through `git-cliff`, runs formatting and tests, commits, tags the release (`v1.0.1`), and pushes the branch and the tag. The `release` workflow then publishes the crates and attaches the changelog to the GitHub Release.
+
 ## Community expectations
 
 Please review the [Code of Conduct](./CODE_OF_CONDUCT.md). To report behaviour that violates the Code of Conduct, join the Discord server at <https://discord.gg/sejc7TnX6N> and contact a moderator.

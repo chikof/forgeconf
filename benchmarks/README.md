@@ -72,6 +72,14 @@ Instruction counts are exact and repeatable, which is why the performance work u
 - **Errors.** forgeconf reports both problems (the bad value and the unknown key, each with a position). The serde-based libraries stop at the first one, so `errors/report` times more work for forgeconf, and forgeconf is still faster.
 - **Where the speed came from.** Byte-wise scanning in every parser, building tables in bulk, an allocation-free environment walk, error text written straight into the formatter, moving values out of the parsed tree instead of cloning them, and the `Text` type, which stores strings of up to 22 bytes inline. Each change was kept only if `bench instructions` improved and no scenario regressed by more than 1 %.
 
+## Tuning your own build
+
+forgeconf sets none of these for you, because they are decisions for the final binary:
+
+- `lto = true` (or `"fat"`) and `codegen-units = 1` in `[profile.release]`. In these benchmarks this removed 1 % to 11 % of the instructions forgeconf runs.
+- `panic = "abort"`, if your application does not rely on unwinding.
+- Profile-guided optimisation, or a faster global allocator, if configuration is loaded very often, for example in tests.
+
 ## Known asymmetries
 
 - **confique has no string loader.** In the `toml/*` and `yaml/*` groups, its layer is parsed by `toml` or `serde_yaml`, then passed to `builder().preloaded(...)`. confique also has no JSON support with the features used here, so it is absent from `json/*`.
