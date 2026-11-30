@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        features: ["", "toml", "json", "yaml", "cli", "toml,json,yaml,cli,dotenv,watch"]
+        features: ["", "toml", "json", "yaml", "cli", "write", "write,toml", "toml,json,yaml,cli,dotenv,watch,write"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
