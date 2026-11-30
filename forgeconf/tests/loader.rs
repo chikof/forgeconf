@@ -279,6 +279,31 @@ fn absent_deprecated_keys_stay_silent() {
 }
 
 #[derive(Config, Debug, PartialEq)]
+struct Moved {
+    #[config(renamed_from = "host_name")]
+    host: String,
+}
+
+#[test]
+fn a_renamed_key_warns_only_with_rename_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "moved.toml", "host_name = \"h\"\n");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let loaded = Loader::<Moved>::new()
+        .file(ConfigFile::new(&path))
+        .on_warning(move |warning| sink.lock().unwrap().push(warning.to_string()))
+        .load()
+        .unwrap();
+    assert_eq!(loaded, Moved { host: "h".into() });
+    let warnings = seen.lock().unwrap().clone();
+    #[cfg(feature = "rename-warnings")]
+    assert_eq!(warnings, [format!("host_name: was renamed to `host` ({}:1:13)", path.display())]);
+    #[cfg(not(feature = "rename-warnings"))]
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+}
+
+#[derive(Config, Debug, PartialEq)]
 #[config(file = "tests/fixtures/basic.toml")]
 struct Shorthand {
     port: u16,

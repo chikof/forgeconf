@@ -128,7 +128,7 @@ pub struct FieldInfo {
     validators: &'static [&'static str],
     #[cfg(any(feature = "write", feature = "inspect"))]
     access: Access,
-    #[cfg(any(feature = "write", feature = "inspect"))]
+    #[cfg(any(feature = "write", feature = "inspect", feature = "rename-warnings"))]
     renamed_from: &'static [&'static str],
     #[cfg(any(feature = "write", feature = "inspect", feature = "secrets"))]
     matching: Matching,
@@ -158,7 +158,7 @@ impl FieldInfo {
             validators: &[],
             #[cfg(any(feature = "write", feature = "inspect"))]
             access: Access::Open,
-            #[cfg(any(feature = "write", feature = "inspect"))]
+            #[cfg(any(feature = "write", feature = "inspect", feature = "rename-warnings"))]
             renamed_from: &[],
             #[cfg(any(feature = "write", feature = "inspect", feature = "secrets"))]
             matching: Matching::Exact,
@@ -280,11 +280,15 @@ impl FieldInfo {
     /// aliases. Discarded unless the `write` or `inspect` feature is on.
     #[must_use]
     #[cfg_attr(
-        not(any(feature = "write", feature = "inspect")),
-        allow(unused_mut, unused_variables, reason = "only `write` and `inspect` store it")
+        not(any(feature = "write", feature = "inspect", feature = "rename-warnings")),
+        allow(
+            unused_mut,
+            unused_variables,
+            reason = "only `write`, `inspect` and `rename-warnings` store it"
+        )
     )]
     pub const fn renamed_from(mut self, keys: &'static [&'static str]) -> Self {
-        #[cfg(any(feature = "write", feature = "inspect"))]
+        #[cfg(any(feature = "write", feature = "inspect", feature = "rename-warnings"))]
         {
             self.renamed_from = keys;
         }
@@ -422,13 +426,14 @@ impl FieldInfo {
     }
 
     /// Keys given with `renamed_from`.
-    #[cfg(any(feature = "write", feature = "inspect"))]
+    #[cfg(any(feature = "write", feature = "inspect", feature = "rename-warnings"))]
     #[cfg_attr(
         not(any(
             feature = "inspect",
+            feature = "rename-warnings",
             all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))
         )),
-        allow(dead_code, reason = "read by the schema and the editor")
+        allow(dead_code, reason = "read by the schema, the editor and the loader's warnings")
     )]
     pub(crate) const fn old_keys(&self) -> &'static [&'static str] {
         self.renamed_from

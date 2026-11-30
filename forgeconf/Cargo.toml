@@ -21,6 +21,7 @@ write = []
 cli = []
 inspect = []
 secrets = []
+rename-warnings = []
 
 [dependencies]
 forgeconf_macros = { version = "=1.1.0", path = "../forgeconf_macros" }

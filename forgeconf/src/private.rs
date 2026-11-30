@@ -414,7 +414,17 @@ fn walk(node: &ConfigNode, shape: Shape, path: &Path<'_>, out: &mut Vec<Warning>
                     walk(node, field.shape(), path, out);
                     continue;
                 }
+                // Two forms: `old_keys` is consulted only with
+                // `rename-warnings`.
+                #[cfg(not(feature = "rename-warnings"))]
                 if field.deprecation().is_none() && !has_fields(field.shape()) {
+                    continue;
+                }
+                #[cfg(feature = "rename-warnings")]
+                if field.deprecation().is_none()
+                    && field.old_keys().is_empty()
+                    && !has_fields(field.shape())
+                {
                     continue;
                 }
                 let Some((key, child)) = std::iter::once(field.key())
@@ -431,6 +441,14 @@ fn walk(node: &ConfigNode, shape: Shape, path: &Path<'_>, out: &mut Vec<Warning>
                 let path = Path::Key(path, key);
                 if let Some(message) = field.deprecation() {
                     out.push(Warning::new(path.render(), message, child.origin().cloned()));
+                }
+                #[cfg(feature = "rename-warnings")]
+                if field.old_keys().contains(&key) {
+                    out.push(Warning::new(
+                        path.render(),
+                        format!("was renamed to `{}`", field.key()),
+                        child.origin().cloned(),
+                    ));
                 }
                 walk(child, field.shape(), &path, out);
             }

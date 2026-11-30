@@ -65,8 +65,9 @@ use attr::Errors;
 ///   default message is `is deprecated`.
 /// - `renamed_from = "old"`: an old key the field was stored under. Repeatable.
 ///   It loads like an `alias` and is also recorded for tools that rewrite
-///   config files. It cannot repeat the field's key, an `alias` or another
-///   `renamed_from`.
+///   config files. With the `rename-warnings` feature of `forgeconf`, the
+///   loader also warns when the old key is present. It cannot repeat the
+///   field's key, an `alias` or another `renamed_from`.
 /// - `guarded`: a key tools must not change without an explicit opt-in, such as
 ///   a path or endpoint other systems depend on.
 /// - `skip`: not loaded, not in the shape; the field is `Default::default()`.

@@ -65,6 +65,7 @@ fn main() -> Result<(), forgeconf::ConfigError> {
 | `write`  | no      | `template`, `to_string`, `save`, `set` and `migrate` write config files |
 | `inspect` | no     | `schema`, `json_schema`, `explain`, JSON errors and the `--config-*` flags |
 | `secrets` | no     | `Loader::secret_refs()` resolves `env:NAME` and `file:PATH` in `sensitive` fields |
+| `rename-warnings` | no | Loading warns when a file still uses a key listed under `renamed_from` |
 
 ## Performance
 

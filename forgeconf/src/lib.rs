@@ -38,6 +38,7 @@
 //! TOML, JSON or YAML. `Editor`, with `set` and `migrate`, edits one value or
 //! renames keys in a file without touching its comments or layout, and
 //! `check_template` tells whether a starter file still matches its type.
+//! `rename-warnings` makes loading warn about keys listed under `renamed_from`.
 //! `inspect` describes the config surface for tools and
 //! agents, and `secrets` resolves secret references; both are off by default
 //! and add no cost when off.
