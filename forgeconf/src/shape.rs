@@ -101,6 +101,10 @@ pub struct FieldInfo {
     sensitive: bool,
     deprecated: Option<&'static str>,
     flatten: bool,
+    #[cfg(feature = "write")]
+    default_literal: Option<&'static str>,
+    #[cfg(feature = "write")]
+    optional: fn() -> bool,
 }
 
 impl FieldInfo {
@@ -119,6 +123,10 @@ impl FieldInfo {
             sensitive: false,
             deprecated: None,
             flatten: false,
+            #[cfg(feature = "write")]
+            default_literal: None,
+            #[cfg(feature = "write")]
+            optional: never,
         }
     }
 
@@ -168,6 +176,37 @@ impl FieldInfo {
     #[must_use]
     pub const fn default_text(mut self, text: &'static str) -> Self {
         self.default_text = Some(text);
+        self
+    }
+
+    /// Set the default as a config literal valid verbatim in TOML, JSON and
+    /// YAML: a JSON-escaped double-quoted string, or a bare number or boolean.
+    /// Discarded unless the `write` feature is on.
+    #[must_use]
+    #[cfg_attr(
+        not(feature = "write"),
+        allow(unused_mut, unused_variables, reason = "only the `write` feature stores it")
+    )]
+    pub const fn default_literal(mut self, literal: &'static str) -> Self {
+        #[cfg(feature = "write")]
+        {
+            self.default_literal = Some(literal);
+        }
+        self
+    }
+
+    /// Set whether a missing key still loads. Discarded unless the `write`
+    /// feature is on.
+    #[must_use]
+    #[cfg_attr(
+        not(feature = "write"),
+        allow(unused_mut, unused_variables, reason = "only the `write` feature stores it")
+    )]
+    pub const fn optional(mut self, optional: fn() -> bool) -> Self {
+        #[cfg(feature = "write")]
+        {
+            self.optional = optional;
+        }
         self
     }
 
@@ -240,6 +279,26 @@ impl FieldInfo {
         self.default_text
     }
 
+    /// Default value as a config literal.
+    #[cfg(feature = "write")]
+    #[cfg_attr(
+        not(any(feature = "toml", feature = "json", feature = "yaml")),
+        allow(dead_code, reason = "only the template renderer reads it")
+    )]
+    pub(crate) const fn literal_default(&self) -> Option<&'static str> {
+        self.default_literal
+    }
+
+    /// Whether a missing key loads without error.
+    #[cfg(feature = "write")]
+    #[cfg_attr(
+        not(any(feature = "toml", feature = "json", feature = "yaml")),
+        allow(dead_code, reason = "only the template renderer reads it")
+    )]
+    pub(crate) fn is_optional(&self) -> bool {
+        (self.optional)()
+    }
+
     /// Whether the value is secret.
     #[must_use]
     pub const fn is_sensitive(&self) -> bool {
@@ -263,6 +322,11 @@ impl FieldInfo {
     pub fn shape(&self) -> Shape {
         (self.shape)()
     }
+}
+
+#[cfg(feature = "write")]
+const fn never() -> bool {
+    false
 }
 
 /// Description of an enum type.

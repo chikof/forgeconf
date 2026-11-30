@@ -17,6 +17,7 @@ watch = []
 toml = []
 yaml = []
 json = []
+write = []
 cli = []
 
 [dependencies]

@@ -32,8 +32,10 @@
 //! # Features
 //!
 //! `default = ["toml", "cli"]`. Parsers: `toml`, `json`, `yaml`. Sources:
-//! `cli`, `dotenv`. `watch` reloads on file changes. The crate has no
-//! third-party runtime dependency besides its own proc-macro crate.
+//! `cli`, `dotenv`. `watch` reloads on file changes. `write` adds
+//! `template`, which renders a commented starter file from a type's shape.
+//! The crate has no third-party runtime dependency besides its own
+//! proc-macro crate.
 
 extern crate self as forgeconf;
 
@@ -53,6 +55,8 @@ mod origin;
 mod shape;
 mod source;
 mod suggest;
+#[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
+mod template;
 mod text;
 pub mod validators;
 #[cfg(feature = "watch")]
@@ -103,6 +107,8 @@ pub use node::{ConfigNode, Table, Value};
 pub use origin::Origin;
 pub use shape::{EnumInfo, FieldInfo, Shape, StructInfo, VariantInfo};
 pub use source::{ConfigFile, ConfigSource};
+#[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
+pub use template::template;
 pub use text::Text;
 #[cfg(feature = "watch")]
 pub use watch::Watcher;

@@ -2,6 +2,7 @@
 //! variants reuse.
 
 use std::collections::HashSet;
+use std::fmt::Write;
 
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
@@ -13,6 +14,7 @@ use syn::{
     Error,
     Expr,
     ExprLit,
+    ExprUnary,
     Fields,
     FieldsNamed,
     Ident,
@@ -20,6 +22,7 @@ use syn::{
     Meta,
     MetaNameValue,
     Type,
+    UnOp,
 };
 
 use crate::attr::{DefaultSpec, Errors, FieldAttrs, FileSpec, Format, field_attrs, struct_attrs};
@@ -136,6 +139,55 @@ fn default_text(expr: &Expr) -> String {
         Expr::Lit(lit) => lit.to_token_stream().to_string(),
         other => compact(&other.to_token_stream().to_string()),
     }
+}
+
+// The default as a literal that reads the same in TOML, JSON and YAML, or
+// `None` when the expression is not a plain literal.
+fn config_literal(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Lit(ExprLit { lit, .. }) => literal_text(lit),
+        Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr, .. }) => match &**expr {
+            Expr::Lit(ExprLit {
+                lit: lit @ (Lit::Int(_) | Lit::Float(_)), ..
+            }) => literal_text(lit).map(|text| format!("-{text}")),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn literal_text(lit: &Lit) -> Option<String> {
+    Some(match lit {
+        Lit::Str(s) => json_quote(&s.value()),
+        Lit::Char(c) => json_quote(&c.value().to_string()),
+        Lit::Bool(b) => b.value.to_string(),
+        Lit::Int(i) => i.base10_digits().to_owned(),
+        Lit::Float(f) => {
+            let digits = f.base10_digits();
+            if digits.ends_with('.') { format!("{digits}0") } else { digits.to_owned() }
+        },
+        _ => return None,
+    })
+}
+
+fn json_quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < '\u{20}' || c == '\u{7f}' => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            },
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 // Token streams print with a space between every token (`Log :: Info`);
@@ -302,7 +354,15 @@ pub(crate) fn field_info(field: &FieldDef) -> TokenStream {
     if let Some(DefaultSpec::Expr(expr)) = &attrs.default {
         let text = default_text(expr);
         info = quote!(#info.default_text(#text));
+        if let Some(literal) = config_literal(expr) {
+            info = quote!(#info.default_literal(#literal));
+        }
     }
+    info = if attrs.default.is_some() {
+        quote!(#info.optional(|| true))
+    } else {
+        quote!(#info.optional(|| <#ty as ::forgeconf::FromNode>::from_missing().is_some()))
+    };
     if attrs.sensitive {
         info = quote!(#info.sensitive());
     }
@@ -526,7 +586,7 @@ fn newtype(input: &DeriveInput, unnamed: &syn::FieldsUnnamed, errors: &mut Error
 
 #[cfg(test)]
 mod test {
-    use super::default_text;
+    use super::{config_literal, default_text};
 
     #[test]
     fn default_text_reads_like_source() {
@@ -536,5 +596,18 @@ mod test {
         assert_eq!(text("vec![1, 2]"), "vec![1, 2]");
         assert_eq!(text("\"h\""), "h");
         assert_eq!(text("8080"), "8080");
+    }
+
+    #[test]
+    fn config_literal_is_valid_in_every_format() {
+        let literal = |src: &str| config_literal(&syn::parse_str(src).expect("expression parses"));
+        assert_eq!(literal(r#""a\"b\nc""#).as_deref(), Some(r#""a\"b\nc""#));
+        assert_eq!(literal(r#""\u{1}\u{7f}\\""#).as_deref(), Some(r#""\u0001\u007F\\""#));
+        assert_eq!(literal("'x'").as_deref(), Some("\"x\""));
+        assert_eq!(literal("1_000u32").as_deref(), Some("1000"));
+        assert_eq!(literal("-5").as_deref(), Some("-5"));
+        assert_eq!(literal("1.5").as_deref(), Some("1.5"));
+        assert_eq!(literal("true").as_deref(), Some("true"));
+        assert_eq!(literal("Log::Info"), None);
     }
 }
