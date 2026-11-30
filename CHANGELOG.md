@@ -3,6 +3,29 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 ---
+## [1.2.0](https://github.com/chikof/forgeconf/compare/v1.1.0..v1.2.0) - 2026-11-30
+
+### Bug Fixes
+
+- redact the value of a sensitive enum field in errors - ([afb4938](https://github.com/chikof/forgeconf/commit/afb49389c9ff2d2097f78695355bfc3d3e5e23bc)) - chiko
+
+### Documentation
+
+- describe the tooling features and add an inspect example - ([7f93caf](https://github.com/chikof/forgeconf/commit/7f93caf0182c5b4945d9febed1a662d43374461f)) - chiko
+
+### Features
+
+- **(macros)** add guarded and renamed_from attributes and hints for unknown keys - ([99ecabf](https://github.com/chikof/forgeconf/commit/99ecabf161ed92b047d6841e20808ee2fedeac24)) - chiko
+- **(macros)** record case-insensitive fields and print validator text exactly - ([2fb8984](https://github.com/chikof/forgeconf/commit/2fb8984d5af995b275d550f8935740ea6701ba4c)) - chiko
+- **(write)** edit one value in place, migrate renamed keys and guard fields - ([6af4677](https://github.com/chikof/forgeconf/commit/6af4677776801e8ab3e44afe3f3c2dad41791d1e)) - chiko
+- add the inspect and secrets features - ([9e65e07](https://github.com/chikof/forgeconf/commit/9e65e07b358104a7ca5492bd050eb0be7139e260)) - chiko
+- warn when a renamed key is still in use - ([c072a0b](https://github.com/chikof/forgeconf/commit/c072a0b0c8f3a99ba4e2f33abc82feaf68a57a26)) - chiko
+
+### Miscellaneous Chores
+
+- test feature pairs instead of the full powerset - ([ca5a756](https://github.com/chikof/forgeconf/commit/ca5a7560c18541a9978c1ea111f8e1a0e0adbca1)) - chiko
+
+---
 ## [1.1.0](https://github.com/chikof/forgeconf/compare/v1.0.0..v1.1.0) - 2026-11-30
 
 ### Bug Fixes
