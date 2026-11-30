@@ -582,3 +582,395 @@ fn save_infers_yaml() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(from_str::<Small>(&text, FileFormat::Yaml).unwrap(), small());
 }
+
+#[cfg(feature = "toml")]
+#[derive(Config, ToNode, Debug, PartialEq, Clone)]
+struct Quota {
+    max: u32,
+}
+
+#[cfg(feature = "toml")]
+#[derive(Config, ToNode, Debug, PartialEq, Clone)]
+struct Nested {
+    #[config(guarded)]
+    id: u8,
+    note: String,
+}
+
+#[cfg(feature = "toml")]
+#[derive(Config, ToNode, Debug, PartialEq, Clone)]
+struct Locked {
+    host: String,
+    #[config(guarded)]
+    region: String,
+    #[config(guarded)]
+    limits: Quota,
+    nested: Nested,
+}
+
+#[cfg(feature = "toml")]
+fn locked() -> Locked {
+    Locked {
+        host: "a".into(),
+        region: "eu".into(),
+        limits: Quota { max: 5 },
+        nested: Nested { id: 1, note: "n".into() },
+    }
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn save_creates_a_file_with_guarded_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.toml");
+    save(&locked(), &path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(from_str::<Locked>(&text, FileFormat::Toml).unwrap(), locked());
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn save_refuses_to_change_a_guarded_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.toml");
+    save(&locked(), &path).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+
+    let mut moved = locked();
+    moved.region = "us".into();
+    let err = save(&moved, &path).unwrap_err();
+    assert_eq!(err.path(), "region", "{err}");
+    assert!(err.to_string().contains("allow_guarded"), "{err}");
+
+    let mut deep = locked();
+    deep.nested.id = 9;
+    assert_eq!(save(&deep, &path).unwrap_err().path(), "nested.id");
+
+    let mut table = locked();
+    table.limits.max = 7;
+    assert_eq!(save(&table, &path).unwrap_err().path(), "limits");
+
+    let mut both = locked();
+    both.region = "us".into();
+    both.nested.id = 9;
+    let err = save(&both, &path).unwrap_err();
+    let paths: Vec<String> = err.errors().map(forgeconf::ConfigError::path).collect();
+    assert_eq!(paths, ["region", "nested.id"]);
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(names(dir.path()), ["app.toml"]);
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn save_permits_a_guarded_change_when_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.toml");
+    save(&locked(), &path).unwrap();
+    let mut moved = locked();
+    moved.region = "us".into();
+    moved.limits.max = 7;
+    Writer::new().allow_guarded().save(&moved, &path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(from_str::<Locked>(&text, FileFormat::Toml).unwrap(), moved);
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn save_permits_unchanged_guarded_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.toml");
+    save(&locked(), &path).unwrap();
+    let mut moved = locked();
+    moved.host = "b".into();
+    moved.nested.note = "m".into();
+    save(&moved, &path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(from_str::<Locked>(&text, FileFormat::Toml).unwrap(), moved);
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn save_over_an_unparsable_file_has_nothing_to_compare() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.toml");
+    std::fs::write(&path, "region = = broken").unwrap();
+    save(&locked(), &path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(from_str::<Locked>(&text, FileFormat::Toml).unwrap(), locked());
+}
+
+#[cfg(feature = "toml")]
+mod guarded_save {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use forgeconf::{Config, FileFormat, ToNode, Writer, from_str, save};
+
+    #[derive(Config, ToNode, Debug, PartialEq, Clone)]
+    enum Mode {
+        Remote {
+            #[config(guarded)]
+            url: String,
+            retries: u8,
+        },
+        Local {
+            path: String,
+        },
+    }
+
+    #[derive(Config, ToNode, Debug, PartialEq, Clone)]
+    #[config(tag = "t")]
+    enum Via {
+        Remote {
+            #[config(guarded)]
+            url: String,
+        },
+        Local {
+            path: String,
+        },
+    }
+
+    #[derive(Config, ToNode, Debug, PartialEq, Clone)]
+    struct Deploy {
+        mode: Mode,
+        via: Via,
+    }
+
+    fn deploy() -> Deploy {
+        Deploy {
+            mode: Mode::Remote { url: "a".into(), retries: 1 },
+            via: Via::Remote { url: "b".into() },
+        }
+    }
+
+    fn saved<T: ToNode + forgeconf::FromNode>(dir: &Path, value: &T) -> std::path::PathBuf {
+        let path = dir.join("app.toml");
+        save(value, &path).unwrap();
+        path
+    }
+
+    #[test]
+    fn guarded_fields_inside_enum_variants_are_guarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = saved(dir.path(), &deploy());
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        let mut external = deploy();
+        external.mode = Mode::Remote { url: "z".into(), retries: 1 };
+        assert_eq!(save(&external, &path).unwrap_err().path(), "mode.Remote.url");
+
+        let mut internal = deploy();
+        internal.via = Via::Remote { url: "z".into() };
+        assert_eq!(save(&internal, &path).unwrap_err().path(), "via.url");
+
+        let mut switched = deploy();
+        switched.via = Via::Local { path: "p".into() };
+        assert_eq!(save(&switched, &path).unwrap_err().path(), "via.url");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        let mut free = deploy();
+        free.mode = Mode::Remote { url: "a".into(), retries: 9 };
+        save(&free, &path).unwrap();
+        Writer::new()
+            .allow_guarded()
+            .save(&external, &path)
+            .unwrap();
+    }
+
+    #[derive(Config, ToNode, Debug, PartialEq)]
+    struct Ratio {
+        #[config(guarded)]
+        ratio: f64,
+    }
+
+    #[test]
+    fn a_guarded_value_spelled_differently_is_not_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ratio.toml");
+        std::fs::write(&path, "ratio = 1.0\n").unwrap();
+        let value: Ratio = from_str("ratio = 1.0\n", FileFormat::Toml).unwrap();
+        save(&value, &path).unwrap();
+    }
+
+    #[derive(Config, ToNode, PartialEq)]
+    struct Vault {
+        name: String,
+        #[config(guarded, sensitive)]
+        token: String,
+    }
+
+    #[test]
+    fn saving_cannot_drop_a_guarded_sensitive_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.toml");
+        let text = "name = \"n\"\ntoken = \"t\"\n";
+        std::fs::write(&path, text).unwrap();
+        let value: Vault = from_str(text, FileFormat::Toml).unwrap();
+        assert_eq!(save(&value, &path).unwrap_err().path(), "token");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        Writer::new()
+            .include_sensitive()
+            .save(&value, &path)
+            .unwrap();
+        Writer::new().allow_guarded().save(&value, &path).unwrap();
+    }
+
+    #[derive(Config, ToNode, Debug, PartialEq)]
+    struct Region {
+        name: String,
+        #[config(guarded, default = "eu")]
+        region: String,
+    }
+
+    #[test]
+    fn a_default_filled_guarded_key_changes_when_the_value_moves_off_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("region.toml");
+        std::fs::write(&path, "name = \"n\"\n").unwrap();
+        let same = Region { name: "n".into(), region: "eu".into() };
+        save(&same, &path).unwrap();
+
+        std::fs::write(&path, "name = \"n\"\n").unwrap();
+        let moved = Region { name: "n".into(), region: "us".into() };
+        assert_eq!(save(&moved, &path).unwrap_err().path(), "region");
+    }
+
+    #[test]
+    fn an_unloadable_old_file_is_compared_as_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("region.toml");
+        std::fs::write(&path, "region = \"eu\"\n").unwrap();
+        let moved = Region { name: "n".into(), region: "us".into() };
+        assert_eq!(save(&moved, &path).unwrap_err().path(), "region");
+        let same = Region { name: "n".into(), region: "eu".into() };
+        save(&same, &path).unwrap();
+    }
+
+    #[derive(Config, ToNode, Debug, PartialEq, Clone)]
+    struct Item {
+        name: String,
+        #[config(guarded)]
+        id: u8,
+    }
+
+    #[derive(Config, ToNode, Debug, PartialEq)]
+    struct Items {
+        tags: Vec<String>,
+        items: Vec<Item>,
+    }
+
+    fn item(name: &str, id: u8) -> Item {
+        Item { name: name.into(), id }
+    }
+
+    #[test]
+    fn dropping_or_adding_list_items_with_guarded_fields_is_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let both = Items {
+            tags: vec!["x".into(), "y".into()],
+            items: vec![item("a", 1), item("b", 2)],
+        };
+        let path = saved(dir.path(), &both);
+
+        let shorter = Items {
+            tags: vec!["x".into()],
+            items: both.items.clone(),
+        };
+        save(&shorter, &path).unwrap();
+
+        let tail = Items {
+            tags: vec!["x".into()],
+            items: vec![item("a", 1)],
+        };
+        assert_eq!(save(&tail, &path).unwrap_err().path(), "items");
+
+        let grown = Items {
+            tags: vec!["x".into()],
+            items: vec![item("a", 1), item("b", 2), item("c", 3)],
+        };
+        assert_eq!(save(&grown, &path).unwrap_err().path(), "items");
+
+        let changed = Items {
+            tags: vec!["x".into()],
+            items: vec![item("a", 1), item("b", 9)],
+        };
+        assert_eq!(save(&changed, &path).unwrap_err().path(), "items[1].id");
+    }
+
+    #[derive(Config, ToNode, Debug, PartialEq)]
+    struct Pools {
+        pools: BTreeMap<String, Item>,
+    }
+
+    #[test]
+    fn removing_a_map_entry_with_guarded_fields_is_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let both = Pools {
+            pools: BTreeMap::from([("a".into(), item("n", 1)), ("b".into(), item("m", 2))]),
+        };
+        let path = saved(dir.path(), &both);
+
+        let one = Pools {
+            pools: BTreeMap::from([("a".into(), item("n", 1))]),
+        };
+        assert_eq!(save(&one, &path).unwrap_err().path(), "pools");
+
+        let moved = Pools {
+            pools: BTreeMap::from([("a".into(), item("n", 5)), ("b".into(), item("m", 2))]),
+        };
+        assert_eq!(save(&moved, &path).unwrap_err().path(), "pools.a.id");
+
+        let renamed = Pools {
+            pools: BTreeMap::from([("a".into(), item("z", 1)), ("b".into(), item("m", 2))]),
+        };
+        save(&renamed, &path).unwrap();
+    }
+
+    #[derive(Config, ToNode, Debug, PartialEq)]
+    struct Opt {
+        #[config(guarded)]
+        id: Option<u8>,
+    }
+
+    #[derive(Config, ToNode, Debug, PartialEq)]
+    struct OptPools {
+        pools: BTreeMap<String, Opt>,
+    }
+
+    #[test]
+    fn removing_a_guarded_field_from_a_map_value_is_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = OptPools {
+            pools: BTreeMap::from([("a".into(), Opt { id: Some(1) })]),
+        };
+        let path = saved(dir.path(), &old);
+        let new = OptPools {
+            pools: BTreeMap::from([("a".into(), Opt { id: None })]),
+        };
+        assert_eq!(save(&new, &path).unwrap_err().path(), "pools.a.id");
+    }
+
+    #[derive(Config, ToNode)]
+    struct Plain {
+        n: u8,
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_through_a_symlink_keeps_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.toml");
+        std::fs::write(&target, "n = 1\n").unwrap();
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        save(&Plain { n: 2 }, &link).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "n = 2\n");
+    }
+}

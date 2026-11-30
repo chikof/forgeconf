@@ -2,9 +2,12 @@
 
 #[cfg(any(feature = "toml", feature = "yaml"))]
 use std::fmt::Write;
+use std::fs;
+use std::path::Path;
 
+use crate::format::infer_from_extension;
 use crate::quote::quoted;
-use crate::{EnumInfo, FieldInfo, FileFormat, FromNode, Shape};
+use crate::{ConfigError, EnumInfo, ErrorKind, FieldInfo, FileFormat, FromNode, Shape};
 
 enum Entry {
     Leaf {
@@ -35,6 +38,10 @@ enum Entry {
 /// it. JSON has no comments, so it holds only keys with a literal default and
 /// the tables `T` requires. A type that is not a struct yields an empty
 /// string (`{}` plus a newline for JSON).
+///
+/// A field with `validate` attributes gets one `# Validate: <text>` line per
+/// validator, and a `guarded` field gets `# Guarded.`, both after its doc
+/// lines.
 ///
 /// ```
 /// # #[cfg(feature = "toml")]
@@ -81,6 +88,81 @@ pub fn template<T: FromNode>(format: FileFormat) -> String {
             out
         },
     }
+}
+
+/// [`template`] with a first line that points editors at a JSON Schema:
+/// `#:schema <schema_path>` for TOML and `# yaml-language-server:
+/// $schema=<schema_path>` for YAML, followed by a blank line. JSON has no
+/// comments, so its text is the same as [`template`]'s. Only the first line
+/// of `schema_path` is used, so it cannot add lines to the file.
+///
+/// ```
+/// # #[cfg(feature = "toml")]
+/// # fn main() {
+/// use forgeconf::{Config, FileFormat, template_with_schema};
+///
+/// #[derive(Config)]
+/// struct App {
+///     #[config(default = 8080)]
+///     port: u16,
+/// }
+///
+/// let text = template_with_schema::<App>(FileFormat::Toml, "app.schema.json");
+/// assert_eq!(text, "#:schema app.schema.json\n\n#port = 8080\n");
+/// # }
+/// # #[cfg(not(feature = "toml"))]
+/// # fn main() {}
+/// ```
+#[must_use]
+pub fn template_with_schema<T: FromNode>(format: FileFormat, schema_path: &str) -> String {
+    let schema_path = schema_path.split(['\n', '\r']).next().unwrap_or_default();
+    let body = template::<T>(format);
+    let mut out = match format {
+        #[cfg(feature = "toml")]
+        FileFormat::Toml => format!("#:schema {schema_path}\n"),
+        #[cfg(feature = "yaml")]
+        FileFormat::Yaml => format!("# yaml-language-server: $schema={schema_path}\n"),
+        #[cfg(feature = "json")]
+        FileFormat::Json => {
+            let _ = schema_path;
+            String::new()
+        },
+    };
+    if !out.is_empty() && !body.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&body);
+    out
+}
+
+/// Check that the file at `path` is exactly [`template`] of `T` in the format
+/// its extension names, so a committed starter file cannot drift from the
+/// type. `\r\n` line endings count as `\n`.
+///
+/// # Errors
+///
+/// An I/O error when the file cannot be read, an unsupported error when its
+/// extension names no enabled format, and an invalid-value error naming the
+/// first line that differs when the text is not the template.
+pub fn check_template<T: FromNode>(path: impl AsRef<Path>) -> Result<(), ConfigError> {
+    let path = path.as_ref();
+    let actual = fs::read_to_string(path)
+        .map_err(|source| ConfigError::new(ErrorKind::Io { path: path.to_path_buf(), source }))?
+        .replace("\r\n", "\n");
+    let expected = template::<T>(infer_from_extension(path)?);
+    if actual == expected {
+        return Ok(());
+    }
+    let same = actual
+        .split('\n')
+        .zip(expected.split('\n'))
+        .take_while(|(a, b)| a == b)
+        .count();
+    Err(ConfigError::invalid(format!(
+        "{} differs from the template at line {}",
+        path.display(),
+        same + 1
+    )))
 }
 
 fn entries(fields: &'static [FieldInfo]) -> Vec<Entry> {
@@ -179,6 +261,12 @@ fn push_docs(out: &mut String, indent: &str, docs: Option<&str>) {
 fn comment_block(field: &FieldInfo, leaf: bool, indent: &str) -> String {
     let mut out = String::new();
     push_docs(&mut out, indent, field.docs());
+    for text in field.validator_texts() {
+        push_comment(&mut out, indent, &format!("Validate: {text}"));
+    }
+    if field.is_guarded() {
+        push_comment(&mut out, indent, "Guarded.");
+    }
     if leaf {
         if !field.is_optional() {
             push_comment(&mut out, indent, "Required.");

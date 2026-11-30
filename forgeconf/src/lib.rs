@@ -35,7 +35,10 @@
 //! `cli`, `dotenv`. `watch` reloads on file changes. `write` adds
 //! `template`, which renders a commented starter file from a type's shape,
 //! and `ToNode` with `to_string` and `save`, which write a value back to
-//! TOML, JSON or YAML. `inspect` describes the config surface for tools and
+//! TOML, JSON or YAML. `Editor`, with `set` and `migrate`, edits one value or
+//! renames keys in a file without touching its comments or layout, and
+//! `check_template` tells whether a starter file still matches its type.
+//! `inspect` describes the config surface for tools and
 //! agents, and `secrets` resolves secret references; both are off by default
 //! and add no cost when off.
 //! The crate has no third-party runtime dependency besides its own
@@ -78,6 +81,8 @@ mod watch;
 #[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
 mod write;
 
+#[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
+pub use edit::{Editor, migrate, set};
 pub use error::{ConfigError, ErrorKind, PathSegment, Warning};
 /// Derive macro for configuration types, next to the [`Config`] trait it
 /// implements.
@@ -136,7 +141,7 @@ pub use origin::Origin;
 pub use shape::{EnumInfo, FieldInfo, Shape, StructInfo, VariantInfo};
 pub use source::{ConfigFile, ConfigSource};
 #[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
-pub use template::template;
+pub use template::{check_template, template, template_with_schema};
 pub use text::Text;
 #[cfg(feature = "write")]
 pub use to_node::ToNode;

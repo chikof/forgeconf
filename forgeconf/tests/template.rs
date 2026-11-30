@@ -255,3 +255,153 @@ fn yaml_template_keeps_its_structure_when_every_key_is_uncommented() {
 fn is_comment(rest: &str) -> bool {
     rest.starts_with(' ') && !rest.starts_with("  ")
 }
+
+// Validators and a guarded key; no doc comment, so the template has no title.
+#[derive(Config, Debug)]
+#[allow(dead_code, reason = "only its shape is read")]
+struct Marked {
+    /// Where to listen.
+    #[config(validate = forgeconf::validators::range(1024..=65535), guarded)]
+    port: u16,
+    #[config(validate = forgeconf::validators::non_empty(), default = "abc")]
+    code: String,
+    #[config(guarded, default = 1)]
+    level: u8,
+}
+
+#[cfg(feature = "toml")]
+const MARKED_TOML: &str = r#"# Where to listen.
+# Validate: range(1024..=65535)
+# Guarded.
+# Required.
+#port = <u16>
+
+# Validate: non_empty()
+#code = "abc"
+
+# Guarded.
+#level = 1
+"#;
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_template_lists_validators_and_guarded_keys() {
+    assert_eq!(template::<Marked>(FileFormat::Toml), MARKED_TOML);
+}
+
+#[cfg(feature = "yaml")]
+#[test]
+fn yaml_template_lists_validators_and_guarded_keys() {
+    let expected = r#"# Where to listen.
+# Validate: range(1024..=65535)
+# Guarded.
+# Required.
+#port: <u16>
+
+# Validate: non_empty()
+#code: "abc"
+
+# Guarded.
+#level: 1
+"#;
+    let text = template::<Marked>(FileFormat::Yaml);
+    assert_eq!(text, expected);
+    parse_str(&text, FileFormat::Yaml).unwrap();
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_template_has_no_comments_to_hold_them() {
+    assert_eq!(
+        template::<Marked>(FileFormat::Json),
+        "{\n  \"code\": \"abc\",\n  \"level\": 1\n}\n"
+    );
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_template_with_schema_starts_with_the_directive() {
+    let text = forgeconf::template_with_schema::<Marked>(FileFormat::Toml, "marked.schema.json");
+    assert_eq!(text, format!("#:schema marked.schema.json\n\n{MARKED_TOML}"));
+    parse_str(&text, FileFormat::Toml).unwrap();
+}
+
+#[cfg(feature = "yaml")]
+#[test]
+fn yaml_template_with_schema_starts_with_the_language_server_comment() {
+    let text = forgeconf::template_with_schema::<Marked>(FileFormat::Yaml, "marked.schema.json");
+    let body = template::<Marked>(FileFormat::Yaml);
+    assert_eq!(text, format!("# yaml-language-server: $schema=marked.schema.json\n\n{body}"));
+    parse_str(&text, FileFormat::Yaml).unwrap();
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_template_with_schema_is_unchanged() {
+    assert_eq!(
+        forgeconf::template_with_schema::<Marked>(FileFormat::Json, "marked.schema.json"),
+        template::<Marked>(FileFormat::Json)
+    );
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn check_template_passes_on_a_fresh_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marked.toml");
+    std::fs::write(&path, MARKED_TOML).unwrap();
+    forgeconf::check_template::<Marked>(&path).unwrap();
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn check_template_names_the_first_differing_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marked.toml");
+    std::fs::write(&path, MARKED_TOML.replace("#code = \"abc\"", "#code = \"xyz\"")).unwrap();
+    let err = forgeconf::check_template::<Marked>(&path).unwrap_err();
+    assert!(err.to_string().contains("at line 8"), "{err}");
+
+    std::fs::write(&path, MARKED_TOML.trim_end()).unwrap();
+    let err = forgeconf::check_template::<Marked>(&path).unwrap_err();
+    assert!(err.to_string().contains("at line 12"), "{err}");
+
+    let err = forgeconf::check_template::<Marked>(dir.path().join("none.toml")).unwrap_err();
+    assert!(matches!(err.kind(), forgeconf::ErrorKind::Io { .. }), "{err}");
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn check_template_treats_crlf_as_lf() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marked.toml");
+    std::fs::write(&path, MARKED_TOML.replace('\n', "\r\n")).unwrap();
+    forgeconf::check_template::<Marked>(&path).unwrap();
+
+    let drifted = MARKED_TOML.replace("#code = \"abc\"", "#code = \"xyz\"");
+    std::fs::write(&path, drifted.replace('\n', "\r\n")).unwrap();
+    let err = forgeconf::check_template::<Marked>(&path).unwrap_err();
+    assert!(err.to_string().contains("at line 8"), "{err}");
+}
+
+#[cfg(any(feature = "toml", feature = "yaml"))]
+#[test]
+fn template_with_schema_uses_only_the_first_line_of_the_path() {
+    for path in ["a.json\nevil = 1", "a.json\revil = 1", "a.json\r\nevil = 1"] {
+        #[cfg(feature = "toml")]
+        assert_eq!(
+            forgeconf::template_with_schema::<Marked>(FileFormat::Toml, path),
+            format!("#:schema a.json\n\n{MARKED_TOML}"),
+            "{path:?}"
+        );
+        #[cfg(feature = "yaml")]
+        assert_eq!(
+            forgeconf::template_with_schema::<Marked>(FileFormat::Yaml, path),
+            format!(
+                "# yaml-language-server: $schema=a.json\n\n{}",
+                template::<Marked>(FileFormat::Yaml)
+            ),
+            "{path:?}"
+        );
+    }
+}
