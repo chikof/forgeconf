@@ -6,3 +6,4 @@
 - [x] Watch support — polling hot-reload via channel [#25](https://github.com/chikof/forgeconf/issues/25)
 - [ ] Schema generation — `Config::json_schema()`
 - [x] `deprecated` field — runtime warning
+- [x] Write support — `template`, `#[derive(ToNode)]`, `to_string` and `save` behind the `write` feature

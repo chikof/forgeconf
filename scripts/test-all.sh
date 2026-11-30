@@ -61,7 +61,7 @@ step_examples() {
     cd forgeconf
     cargo build -q --all-features --examples --locked
     local example
-    for example in basic nested validators multiple_formats error_handling enums watch; do
+    for example in basic nested validators multiple_formats error_handling enums watch write; do
       expect 0 "" cargo run -q --all-features --locked --example "$example"
     done
     local server=(cargo run -q --locked --example server --)

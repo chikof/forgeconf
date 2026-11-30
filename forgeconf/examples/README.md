@@ -19,6 +19,7 @@ All examples build with the default features (`toml`, `cli`). Parts that need `j
 | `enums`            | `cargo run --example enums`                              | Unit, externally tagged and internally tagged (`tag = "type"`) enums, unknown variants  |
 | `multiple_formats` | `cargo run --example multiple_formats --all-features`    | The same struct from TOML, YAML and JSON, as files and as strings (`from_str`)          |
 | `error_handling`   | `cargo run --example error_handling`                     | `ConfigError::kind()`, `errors()`, `path()`, `origin()`, redaction of `sensitive` values |
+| `write`            | `cargo run --example write --features write`             | `template`, `to_string` and `save` with `#[derive(ToNode)]`, `sensitive` fields skipped |
 
 ## Fixtures
 
@@ -31,5 +32,5 @@ All examples build with the default features (`toml`, `cli`). Parts that need `j
 
 ## Further reading
 
-- The top-level [README](../../README.md) for the attribute reference, loader priorities and supported types.
+- The API docs on [docs.rs](https://docs.rs/forgeconf) for the attribute reference, loader priorities and supported types.
 - The integration tests in [`../tests`](../tests) for more usage patterns.
