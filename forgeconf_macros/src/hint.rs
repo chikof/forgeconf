@@ -6,7 +6,11 @@ const HINTS: &[(&[&str], &str)] = &[
     (&["default_value", "default_value_t", "default_t"], "use `default = EXPR`"),
     (&["long"], "use `flag = \"name\"`"),
     (&["help", "about", "doc"], "use a `///` doc comment"),
-    (&["skip_serializing", "skip_deserializing", "skip_serializing_if"], "use `skip`"),
+    (
+        &["skip_serializing", "skip_deserializing", "skip_serializing_if"],
+        "forgeconf has no per-direction skip, `skip` leaves the field out of loading and writing, \
+         `sensitive` keeps it out of saved files",
+    ),
     (
         &["with", "deserialize_with", "serialize_with", "try_from", "from", "into"],
         "implement `FromNode` (and `ToNode`) for the field type",
@@ -17,7 +21,7 @@ const HINTS: &[(&[&str], &str)] = &[
     (&["secret", "redact"], "use `sensitive`"),
     (&["required"], "fields are required unless they have `default` or are `Option`"),
     (&["value_parser", "parse"], "use `validate = EXPR` or implement `FromNode`"),
-    (&["hide", "hidden"], "use `skip_cli`"),
+    (&["hide", "hidden"], "`skip_cli` removes the flag, there is no hidden flag"),
     (
         &["untagged", "content"],
         "not supported, use `tag = \"type\"` or the default external tagging",

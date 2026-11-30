@@ -6,3 +6,4 @@ extend-exclude = ["Cargo.lock", "deny.toml", "CHANGELOG.md"]
 # "`Box::pin`ned" in docs/rust-style.md splits into the token "ned".
 ned = "ned"
 lits = "lits" # syn::LitStr values in forgeconf_macros
+sensitve = "sensitve" # deliberate misspelling in the macros hint test

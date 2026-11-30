@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Delimiter, Group, Spacing, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::ext::IdentExt;
 use syn::{
@@ -166,7 +166,7 @@ fn default_text(expr: &Expr) -> String {
     match expr {
         Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.value(),
         Expr::Lit(lit) => lit.to_token_stream().to_string(),
-        other => compact(&other.to_token_stream().to_string()),
+        other => compact(other.to_token_stream()),
     }
 }
 
@@ -221,39 +221,129 @@ fn json_quote(text: &str) -> String {
 
 // Token streams print with a space between every token (`Log :: Info`);
 // help text should read like the source (`Log::Info`).
-fn compact(text: &str) -> String {
-    [
-        (" :: ", "::"),
-        (" ! ", "!"),
-        (" (", "("),
-        ("( ", "("),
-        (" )", ")"),
-        (" [", "["),
-        ("[ ", "["),
-        (" ]", "]"),
-        (" ,", ","),
-        (" . ", "."),
-        (" ..= ", "..="),
-        (" ..=", "..="),
-        ("..= ", "..="),
-        (" .. ", ".."),
-        (" ..", ".."),
-        (".. ", ".."),
-    ]
-    .iter()
-    .fold(text.to_owned(), |acc, (from, to)| acc.replace(from, to))
+fn compact(stream: TokenStream) -> String {
+    let mut printer = Printer {
+        out: String::new(),
+        glue: true,
+        unary: true,
+        callable: false,
+    };
+    printer.stream(stream);
+    printer.out
+}
+
+// `glue`: the next token follows with no space. `unary`: a `-`, `&` or `*`
+// next is a prefix operator. `callable`: a `(` or `[` next is a call or an
+// index.
+struct Printer {
+    out: String,
+    glue: bool,
+    unary: bool,
+    callable: bool,
+}
+
+impl Printer {
+    fn space(&mut self, stick: bool) {
+        if !self.glue && !stick {
+            self.out.push(' ');
+        }
+    }
+
+    fn word(&mut self, text: &str, callable: bool) {
+        self.space(false);
+        self.out.push_str(text);
+        self.glue = false;
+        self.unary = false;
+        self.callable = callable;
+    }
+
+    fn stream(&mut self, stream: TokenStream) {
+        let mut trees = stream.into_iter().peekable();
+        while let Some(tree) = trees.next() {
+            match tree {
+                TokenTree::Group(group) => self.group(&group),
+                TokenTree::Ident(ident) => self.word(&ident.to_string(), true),
+                TokenTree::Literal(literal) => self.word(&literal.to_string(), false),
+                TokenTree::Punct(first) => {
+                    let mut op = first.as_char().to_string();
+                    let mut joint = first.spacing() == Spacing::Joint;
+                    while joint {
+                        let Some(TokenTree::Punct(next)) = trees.peek() else { break };
+                        op.push(next.as_char());
+                        joint = next.spacing() == Spacing::Joint;
+                        trees.next();
+                    }
+                    let macro_bang =
+                        self.callable && matches!(trees.peek(), Some(TokenTree::Group(_)));
+                    self.operator(&op, macro_bang);
+                },
+            }
+        }
+    }
+
+    fn group(&mut self, group: &Group) {
+        let (open, close) = match group.delimiter() {
+            Delimiter::Parenthesis => ("(", ")"),
+            Delimiter::Bracket => ("[", "]"),
+            Delimiter::Brace => ("{", "}"),
+            Delimiter::None => {
+                self.stream(group.stream());
+                return;
+            },
+        };
+        let stick = self.callable && open != "{";
+        self.space(stick);
+        self.out.push_str(open);
+        self.glue = true;
+        self.unary = true;
+        self.callable = false;
+        self.stream(group.stream());
+        self.out.push_str(close);
+        self.glue = false;
+        self.unary = false;
+        self.callable = true;
+    }
+
+    fn operator(&mut self, op: &str, macro_bang: bool) {
+        match op {
+            "," | ";" | "?" => {
+                self.out.push_str(op);
+                self.glue = false;
+                self.unary = op != "?";
+            },
+            "::" | "." | ".." | "..=" => {
+                self.out.push_str(op);
+                self.glue = true;
+                self.unary = true;
+            },
+            "!" => {
+                self.space(macro_bang);
+                self.out.push('!');
+                self.glue = true;
+                self.unary = true;
+            },
+            "-" | "&" | "*" if self.unary => {
+                self.space(false);
+                self.out.push_str(op);
+                self.glue = true;
+            },
+            _ => {
+                self.space(false);
+                self.out.push_str(op);
+                self.glue = false;
+                self.unary = true;
+            },
+        }
+        self.callable = false;
+    }
 }
 
 // `validate = EXPR` as source text, without the path to forgeconf's own
 // validators so `forgeconf::validators::range(1..=5)` reads `range(1..=5)`.
 fn validator_text(expr: &Expr) -> String {
-    const PREFIXES: [&str; 4] = [
-        ":: forgeconf::validators::",
-        "::forgeconf::validators::",
-        "forgeconf::validators::",
-        "validators::",
-    ];
-    let text = compact(&expr.to_token_stream().to_string());
+    const PREFIXES: [&str; 3] =
+        ["::forgeconf::validators::", "forgeconf::validators::", "validators::"];
+    let text = compact(expr.to_token_stream());
     let rest = PREFIXES.iter().find_map(|prefix| text.strip_prefix(prefix));
     rest.map_or_else(|| text.clone(), str::to_owned)
 }
@@ -418,6 +508,9 @@ pub(crate) fn field_info(field: &FieldDef) -> TokenStream {
     };
     if attrs.sensitive {
         info = quote!(#info.sensitive());
+    }
+    if attrs.insensitive {
+        info = quote!(#info.insensitive());
     }
     if attrs.guarded {
         info = quote!(#info.guarded());
@@ -646,7 +739,7 @@ fn newtype(input: &DeriveInput, unnamed: &syn::FieldsUnnamed, errors: &mut Error
 
 #[cfg(test)]
 mod test {
-    use super::{config_literal, default_text};
+    use super::{config_literal, default_text, validator_text};
 
     #[test]
     fn default_text_reads_like_source() {
@@ -656,6 +749,30 @@ mod test {
         assert_eq!(text("vec![1, 2]"), "vec![1, 2]");
         assert_eq!(text("\"h\""), "h");
         assert_eq!(text("8080"), "8080");
+    }
+
+    #[test]
+    fn validator_text_keeps_string_literals_verbatim() {
+        let text = |src: &str| validator_text(&syn::parse_str(src).expect("expression parses"));
+        assert_eq!(text(r#"one_of(["a (b)", "x . y"])"#), r#"one_of(["a (b)", "x . y"])"#);
+        assert_eq!(text(r#"one_of(["a :: b", "c , d"])"#), r#"one_of(["a :: b", "c , d"])"#);
+    }
+
+    #[test]
+    fn validator_text_reads_like_source() {
+        let text = |src: &str| validator_text(&syn::parse_str(src).expect("expression parses"));
+        assert_eq!(text("forgeconf::validators::range(1024..=65535)"), "range(1024..=65535)");
+        assert_eq!(text("::forgeconf::validators::range(1 .. 5)"), "range(1..5)");
+        assert_eq!(text("validators::range(..=5)"), "range(..=5)");
+        assert_eq!(text("range(-5..=5)"), "range(-5..=5)");
+        assert_eq!(text("range(..=-5)"), "range(..=-5)");
+        assert_eq!(text("range(-5..)"), "range(-5..)");
+        assert_eq!(text("ensure_https"), "ensure_https");
+        assert_eq!(text("non_empty()"), "non_empty()");
+        assert_eq!(text("len(1..=8)"), "len(1..=8)");
+        assert_eq!(text("one_of([1, 2, 3])"), "one_of([1, 2, 3])");
+        assert_eq!(text("check(a == -5, &x, !y)"), "check(a == -5, &x, !y)");
+        assert_eq!(text("check(a - 5, a & b, vec![1])"), "check(a - 5, a & b, vec![1])");
     }
 
     #[test]

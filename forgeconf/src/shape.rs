@@ -1,6 +1,9 @@
 //! Static description of a configuration type, used by help output, env lookup
 //! and warnings.
 
+#[cfg(any(feature = "inspect", feature = "secrets"))]
+use crate::{Table, Text};
+
 /// What a [`FromNode`](crate::FromNode) type accepts.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -93,6 +96,14 @@ enum Access {
     Guarded,
 }
 
+/// How a field's key is matched against the keys in a file.
+#[cfg(any(feature = "write", feature = "inspect", feature = "secrets"))]
+#[derive(Clone, Copy, Debug)]
+enum Matching {
+    Exact,
+    Insensitive,
+}
+
 /// Description of one struct field.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -119,6 +130,8 @@ pub struct FieldInfo {
     access: Access,
     #[cfg(any(feature = "write", feature = "inspect"))]
     renamed_from: &'static [&'static str],
+    #[cfg(any(feature = "write", feature = "inspect", feature = "secrets"))]
+    matching: Matching,
 }
 
 impl FieldInfo {
@@ -147,6 +160,8 @@ impl FieldInfo {
             access: Access::Open,
             #[cfg(any(feature = "write", feature = "inspect"))]
             renamed_from: &[],
+            #[cfg(any(feature = "write", feature = "inspect", feature = "secrets"))]
+            matching: Matching::Exact,
         }
     }
 
@@ -276,6 +291,21 @@ impl FieldInfo {
         self
     }
 
+    /// Mark the key as matched ignoring ASCII case. Discarded unless the
+    /// `write`, `inspect` or `secrets` feature is on.
+    #[must_use]
+    #[cfg_attr(
+        not(any(feature = "write", feature = "inspect", feature = "secrets")),
+        allow(unused_mut, reason = "only `write`, `inspect` and `secrets` store it")
+    )]
+    pub const fn insensitive(mut self) -> Self {
+        #[cfg(any(feature = "write", feature = "inspect", feature = "secrets"))]
+        {
+            self.matching = Matching::Insensitive;
+        }
+        self
+    }
+
     /// Mark the value as secret.
     #[must_use]
     pub const fn sensitive(mut self) -> Self {
@@ -367,23 +397,89 @@ impl FieldInfo {
 
     /// Validator source texts, one per `validate = EXPR`.
     #[cfg(any(feature = "write", feature = "inspect"))]
-    #[allow(dead_code, reason = "read by the schema, template and edit features")]
+    #[cfg_attr(
+        not(any(
+            feature = "inspect",
+            all(feature = "write", any(feature = "toml", feature = "yaml"))
+        )),
+        allow(dead_code, reason = "read by the schema and the commented template renderer")
+    )]
     pub(crate) const fn validator_texts(&self) -> &'static [&'static str] {
         self.validators
     }
 
     /// Whether tools must not change the key without an explicit opt-in.
     #[cfg(any(feature = "write", feature = "inspect"))]
-    #[allow(dead_code, reason = "read by the schema, template and edit features")]
+    #[cfg_attr(
+        not(any(
+            feature = "inspect",
+            all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))
+        )),
+        allow(dead_code, reason = "read by the schema, the editor and the writer")
+    )]
     pub(crate) const fn is_guarded(&self) -> bool {
         matches!(self.access, Access::Guarded)
     }
 
     /// Keys given with `renamed_from`.
     #[cfg(any(feature = "write", feature = "inspect"))]
-    #[allow(dead_code, reason = "read by the schema and edit features")]
+    #[cfg_attr(
+        not(any(
+            feature = "inspect",
+            all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))
+        )),
+        allow(dead_code, reason = "read by the schema and the editor")
+    )]
     pub(crate) const fn old_keys(&self) -> &'static [&'static str] {
         self.renamed_from
+    }
+
+    /// Whether the key is matched ignoring ASCII case.
+    #[cfg(any(feature = "write", feature = "inspect", feature = "secrets"))]
+    #[cfg_attr(
+        not(any(
+            feature = "inspect",
+            feature = "secrets",
+            all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))
+        )),
+        allow(dead_code, reason = "read by the inspect, secrets and edit modules")
+    )]
+    pub(crate) const fn is_insensitive(&self) -> bool {
+        matches!(self.matching, Matching::Insensitive)
+    }
+
+    /// The key `table` stores this field under: its key, else an alias, with
+    /// ASCII case ignored when the field is insensitive. A null value does not
+    /// count as present.
+    #[cfg(any(feature = "inspect", feature = "secrets"))]
+    pub(crate) fn find_key<'t>(&self, table: &'t Table) -> Option<&'t Text> {
+        std::iter::once(self.key)
+            .chain(self.aliases.iter().copied())
+            .find_map(|name| {
+                let found = if self.is_insensitive() {
+                    table
+                        .iter()
+                        .find(|(key, child)| key.eq_ignore_ascii_case(name) && !child.is_null())
+                } else {
+                    table
+                        .get_key_value(name)
+                        .filter(|(_, child)| !child.is_null())
+                };
+                found.map(|(key, _)| key)
+            })
+    }
+
+    /// Whether `key` is the field's key or an alias, with ASCII case ignored
+    /// when the field is insensitive.
+    #[cfg(any(
+        feature = "inspect",
+        all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))
+    ))]
+    pub(crate) fn accepts(&self, key: &str) -> bool {
+        let same = |name: &str| {
+            if self.is_insensitive() { name.eq_ignore_ascii_case(key) } else { name == key }
+        };
+        same(self.key) || self.aliases.iter().any(|alias| same(alias))
     }
 
     /// Whether the value is secret.

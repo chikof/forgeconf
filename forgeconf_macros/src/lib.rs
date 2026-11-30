@@ -215,6 +215,15 @@ mod tests {
     }
 
     #[test]
+    fn insensitive_fields_record_it_in_their_info() {
+        let t = compact(&run("struct S { #[config(insensitive)] a: u8, b: u8 }").expect("expands"));
+        assert_eq!(t.matches(".insensitive()").count(), 1, "{t}");
+        let variant =
+            compact(&run("enum E { V { #[config(insensitive)] a: u8 } }").expect("expands"));
+        assert!(variant.contains(".insensitive()"), "{variant}");
+    }
+
+    #[test]
     fn struct_variant_fields_take_the_new_attributes() {
         let t = compact(
             &run("enum E { V { #[config(renamed_from = \"old\", guarded)] a: u8 } }")
@@ -285,13 +294,17 @@ mod tests {
         for (key, hint) in [
             ("long", "use `flag = \"name\"`"),
             ("help", "use a `///` doc comment"),
-            ("skip_serializing_if", "use `skip`"),
+            (
+                "skip_serializing_if",
+                "forgeconf has no per-direction skip, `skip` leaves the field out of loading and \
+                 writing, `sensitive` keeps it out of saved files",
+            ),
             ("deserialize_with", "implement `FromNode` (and `ToNode`) for the field type"),
             ("nested", "nested structs need no attribute"),
             ("redact", "use `sensitive`"),
             ("required", "fields are required unless they have `default` or are `Option`"),
             ("value_parser", "use `validate = EXPR` or implement `FromNode`"),
-            ("hidden", "use `skip_cli`"),
+            ("hidden", "`skip_cli` removes the flag, there is no hidden flag"),
         ] {
             let message = unknown(&format!("struct S {{ #[config({key})] a: u8 }}"));
             assert!(message.contains(&format!("`{key}`: {hint}; valid field keys: ")), "{message}");
