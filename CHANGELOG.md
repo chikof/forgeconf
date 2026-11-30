@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 ---
+## [1.3.0](https://github.com/chikof/forgeconf/compare/v1.2.0..v1.3.0) - 2026-11-30
+
+### Bug Fixes
+
+- report an I/O cause once in an error chain - ([76e05b8](https://github.com/chikof/forgeconf/commit/76e05b831452710ec3519faa2915b69fdc918a7c)) - chiko
+
+### Features
+
+- let set add keys, show defaults as values and load absent tables - ([2ee653d](https://github.com/chikof/forgeconf/commit/2ee653de54db41dedfc21ef167f60913216b3031)) - chiko
+
+---
 ## [1.2.0](https://github.com/chikof/forgeconf/compare/v1.1.0..v1.2.0) - 2026-11-30
 
 ### Bug Fixes
