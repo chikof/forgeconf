@@ -3,6 +3,42 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 ---
+## [1.1.0](https://github.com/chikof/forgeconf/compare/v1.0.0..v1.1.0) - 2026-11-30
+
+### Bug Fixes
+
+- report failed saves as write errors and keep null map values - ([c36f944](https://github.com/chikof/forgeconf/commit/c36f944eea789e431dd33a55dfc47cde03f2da1c)) - chiko
+- keep a null payload of a newtype variant when writing - ([8404bc1](https://github.com/chikof/forgeconf/commit/8404bc1fc854be8ad19c2ac8a8ead1dfdb8c6af1)) - chiko
+
+### Documentation
+
+- shorten the README - ([f6cc966](https://github.com/chikof/forgeconf/commit/f6cc96665f7ac24d3d331028d0aa3e7032b8b293)) - chiko
+- add a write example - ([ff68cf7](https://github.com/chikof/forgeconf/commit/ff68cf7c962dc64eb2d7df6c763d666d543132ff)) - chiko
+
+### Features
+
+- generate a commented starter config file - ([cb2f5d5](https://github.com/chikof/forgeconf/commit/cb2f5d5dfdae785345f8baf827b03de8982d178a)) - chiko
+- write config values back with ToNode and save - ([b4e12e9](https://github.com/chikof/forgeconf/commit/b4e12e9d8ce307c1fb793d3e51278181622e2e62)) - chiko
+
+### Miscellaneous Chores
+
+- **(benchmarks)** track forgeconf 1.0.0 - ([d29452a](https://github.com/chikof/forgeconf/commit/d29452a009067d95c964df1021713e383bf5f57c)) - chiko
+- **(benchmarks)** record syn 3 in the lock file - ([ec165b0](https://github.com/chikof/forgeconf/commit/ec165b0c556a004752abe3259fd40d0d7669bfd7)) - chiko
+- **(docs)** remove rust style - ([d917941](https://github.com/chikof/forgeconf/commit/d917941697eba3b680da1aa02f55cc5b73a21ca4)) - chiko
+- skip the generated changelog in the spell check - ([e8d4536](https://github.com/chikof/forgeconf/commit/e8d4536ae04743eeaef6af75c06031f56312d4de)) - chiko
+
+### Build
+
+- **(deps)** bump quote from 1.0.45 to 1.0.47 ([#48](https://github.com/chikof/forgeconf/issues/48)) - ([1f524b1](https://github.com/chikof/forgeconf/commit/1f524b16e4003d13032fd0eb7c83bd530e36d563)) - dependabot[bot]
+- **(deps)** bump syn from 2.0.117 to 3.0.9 ([#47](https://github.com/chikof/forgeconf/issues/47)) - ([987ee13](https://github.com/chikof/forgeconf/commit/987ee1359d65557dfa30d6f1b615b66d9936bd1b)) - dependabot[bot]
+- **(deps)** bump proc-macro2 from 1.0.106 to 1.0.107 ([#49](https://github.com/chikof/forgeconf/issues/49)) - ([f826221](https://github.com/chikof/forgeconf/commit/f826221e3fa72ebbb7085ffa5d08ba07647f42ac)) - dependabot[bot]
+- **(deps)** bump syn from 3.0.9 to 3.0.10 ([#50](https://github.com/chikof/forgeconf/issues/50)) - ([8bc3224](https://github.com/chikof/forgeconf/commit/8bc32246bd659df3ab0790859f14dd04c2cb618c)) - dependabot[bot]
+
+### Ci
+
+- test the write feature - ([3c18b90](https://github.com/chikof/forgeconf/commit/3c18b90f1d9ee2bde05ba9f739e4f2ba581faa77)) - chiko
+
+---
 ## [1.0.0](https://github.com/chikof/forgeconf/compare/v0.5.0..v1.0.0) - 2026-11-03
 
 ### Bug Fixes
