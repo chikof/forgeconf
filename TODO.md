@@ -4,6 +4,7 @@
 - [x] `struct-level validator` — `#[config(validate = fn)]` called after all fields loaded
 - [x] Dotenv support — reads `.env` file
 - [x] Watch support — polling hot-reload via channel [#25](https://github.com/chikof/forgeconf/issues/25)
-- [ ] Schema generation — `Config::json_schema()`
+- [x] Schema generation — `forgeconf::schema` and `forgeconf::json_schema` behind the `inspect` feature
 - [x] `deprecated` field — runtime warning
 - [x] Write support — `template`, `#[derive(ToNode)]`, `to_string` and `save` behind the `write` feature
+- [x] Tooling support — `explain`, JSON errors, `set`, `migrate`, `guarded`, secret references

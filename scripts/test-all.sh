@@ -74,6 +74,15 @@ step_examples() {
     expect 0 'log: Warn' "${server[@]}"
     expect 2 "error: port: must be between 1024 and 65535 (cli:--port)" "${server[@]}" --port 80
     expect 2 "error: unknown flag --prot, did you mean --port?" "${server[@]}" --prot 1
+    local inspect=(cargo run -q --all-features --locked --example inspect --)
+    expect 0 '{"path":"port","type":"u16","required":false,"default":8080' "${inspect[@]}" --config-schema
+    expect 0 '{"path":"admin_token","value":null,"redacted":true,"source":"default"}' \
+      "${inspect[@]}" --config-explain
+    expect 0 '[]' "${inspect[@]}" --config-check
+    expect 2 '{"kind":"mismatch","path":"port","message":"expected u16, found \"x\"","source":"cli:--port"}' \
+      "${inspect[@]}" --config-check --port x
+    expect 0 'warning: SERVER_PROT: matches no field, did you mean' \
+      env SERVER_PROT=1 "${inspect[@]}"
   )
 }
 
