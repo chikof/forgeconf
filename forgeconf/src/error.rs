@@ -162,7 +162,9 @@ impl ConfigError {
     #[must_use]
     pub fn redacted(mut self) -> Self {
         match &mut self.0.kind {
-            ErrorKind::Mismatch { found, .. } => *found = String::from("***"),
+            ErrorKind::Mismatch { found, .. } | ErrorKind::UnknownVariant { found, .. } => {
+                *found = String::from("***");
+            },
             ErrorKind::Multiple(children) => {
                 *children = std::mem::take(children)
                     .into_iter()

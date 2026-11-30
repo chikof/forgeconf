@@ -472,6 +472,28 @@ fn sensitive_values_are_redacted_in_errors() {
     );
 }
 
+#[derive(Config, Debug, PartialEq)]
+#[config(rename_all = "lowercase")]
+enum Tier {
+    Free,
+    Paid,
+}
+
+#[derive(Config)]
+struct Plan {
+    #[config(sensitive)]
+    tier: Tier,
+}
+
+#[test]
+fn sensitive_enum_values_are_redacted_in_errors() {
+    assert_eq!(
+        message::<Plan>("tier = \"hunter2\""),
+        "tier: unknown variant \"***\", expected one of: free, paid (<string>:1:8)"
+    );
+    assert_eq!(load::<Plan>("tier = \"paid\"").unwrap().tier, Tier::Paid);
+}
+
 #[test]
 fn sensitive_values_are_redacted_in_debug() {
     let secrets = load::<Secrets>("user = \"bob\"\npin = 1234\ntoken = \"hunter2\"").unwrap();
