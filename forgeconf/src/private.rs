@@ -316,6 +316,47 @@ pub fn scalar<'a>(node: &'a ConfigNode, expected: &'static str) -> Result<&'a st
         .ok_or_else(|| ConfigError::mismatch(expected, node.kind()).with_origin(node.origin()))
 }
 
+/// Store a field's node under `key`; a null node (an absent optional value)
+/// leaves the key out.
+#[cfg(feature = "write")]
+pub fn put(table: &mut Table, key: &'static str, node: ConfigNode) {
+    if !node.is_null() {
+        table.insert(Text::from(key), node);
+    }
+}
+
+/// Merge a flattened field's entries into `table`; a node that is not a table
+/// has no keys to merge and is dropped.
+#[cfg(feature = "write")]
+pub fn put_flat(table: &mut Table, node: ConfigNode) {
+    if let crate::Value::Table(inner) = node.into_value() {
+        table.extend(inner);
+    }
+}
+
+/// The one-key table an externally tagged data variant is written as.
+#[cfg(feature = "write")]
+#[must_use]
+pub fn entry(key: &'static str, node: ConfigNode) -> ConfigNode {
+    let mut table = Table::new();
+    table.insert(Text::from(key), node);
+    ConfigNode::table(table)
+}
+
+/// An internally tagged variant: the payload's table with `tag` set to `key`.
+/// A payload that is not a table (a unit variant, or a newtype around a
+/// scalar) contributes no entries.
+#[cfg(feature = "write")]
+#[must_use]
+pub fn tagged(tag: &'static str, key: &'static str, payload: ConfigNode) -> ConfigNode {
+    let mut table = match payload.into_value() {
+        crate::Value::Table(table) => table,
+        _ => Table::new(),
+    };
+    table.insert(Text::from(tag), ConfigNode::scalar(key));
+    ConfigNode::table(table)
+}
+
 /// Append a [`Warning`] for every present deprecated key under `node`.
 pub fn collect_deprecations(node: &ConfigNode, shape: Shape, out: &mut Vec<Warning>) {
     walk(node, shape, &Path::Root, out);

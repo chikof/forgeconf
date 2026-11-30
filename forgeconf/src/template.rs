@@ -137,6 +137,13 @@ fn displayed(field: &FieldInfo) -> Option<&'static str> {
 
 fn quoted(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
+    push_quoted(&mut out, text);
+    out
+}
+
+/// Append `text` as a double-quoted string with JSON escapes, which TOML,
+/// JSON and YAML all read the same way.
+pub(crate) fn push_quoted(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {
@@ -152,16 +159,20 @@ fn quoted(text: &str) -> String {
         }
     }
     out.push('"');
-    out
+}
+
+/// Whether `name` can stand as an unquoted TOML or YAML key.
+#[cfg(any(feature = "toml", feature = "yaml"))]
+pub(crate) fn bare_key(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 #[cfg(any(feature = "toml", feature = "yaml"))]
 fn key(name: &str) -> String {
-    let bare = !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if bare { name.to_owned() } else { quoted(name) }
+    if bare_key(name) { name.to_owned() } else { quoted(name) }
 }
 
 #[cfg(any(feature = "toml", feature = "yaml"))]

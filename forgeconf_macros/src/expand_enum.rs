@@ -18,18 +18,18 @@ use crate::expand_struct::{
     struct_info_statics,
 };
 
-enum Kind {
+pub(crate) enum Kind {
     Unit,
     Newtype(Box<Type>),
     Struct(Vec<FieldDef>),
 }
 
-struct Variant {
-    ident: Ident,
-    key: String,
+pub(crate) struct Variant {
+    pub(crate) ident: Ident,
+    pub(crate) key: String,
     aliases: Vec<String>,
     docs: Option<String>,
-    kind: Kind,
+    pub(crate) kind: Kind,
 }
 
 impl Variant {
@@ -43,7 +43,7 @@ impl Variant {
     }
 }
 
-fn parse_variants(
+pub(crate) fn parse_variants(
     data: &DataEnum,
     rename_all: Option<crate::case::Case>,
     errors: &mut Errors,

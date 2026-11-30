@@ -33,7 +33,9 @@
 //!
 //! `default = ["toml", "cli"]`. Parsers: `toml`, `json`, `yaml`. Sources:
 //! `cli`, `dotenv`. `watch` reloads on file changes. `write` adds
-//! `template`, which renders a commented starter file from a type's shape.
+//! `template`, which renders a commented starter file from a type's shape,
+//! and `ToNode` with `to_string` and `save`, which write a value back to
+//! TOML, JSON or YAML.
 //! The crate has no third-party runtime dependency besides its own
 //! proc-macro crate.
 
@@ -58,9 +60,13 @@ mod suggest;
 #[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
 mod template;
 mod text;
+#[cfg(feature = "write")]
+mod to_node;
 pub mod validators;
 #[cfg(feature = "watch")]
 mod watch;
+#[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
+mod write;
 
 pub use error::{ConfigError, ErrorKind, PathSegment, Warning};
 /// Derive macro for configuration types, next to the [`Config`] trait it
@@ -100,6 +106,15 @@ pub use error::{ConfigError, ErrorKind, PathSegment, Warning};
 /// }
 /// ```
 pub use forgeconf_macros::Config;
+/// Derive macro for the [`ToNode`](trait@ToNode) trait, behind the `write`
+/// feature.
+///
+/// It reads the same `#[config(...)]` attributes as [`Config`](macro@Config),
+/// so the keys it writes are the keys that derive reads: `rename`,
+/// `rename_all`, `skip`, `flatten`, `tag`, and variant `rename`. An absent
+/// optional value is left out, and an alias is never written.
+#[cfg(feature = "write")]
+pub use forgeconf_macros::ToNode;
 pub use format::{FileFormat, from_str, parse_str};
 pub use from_node::FromNode;
 pub use loader::{Config, Loader};
@@ -110,5 +125,9 @@ pub use source::{ConfigFile, ConfigSource};
 #[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
 pub use template::template;
 pub use text::Text;
+#[cfg(feature = "write")]
+pub use to_node::ToNode;
 #[cfg(feature = "watch")]
 pub use watch::Watcher;
+#[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
+pub use write::{Writer, save, to_string};

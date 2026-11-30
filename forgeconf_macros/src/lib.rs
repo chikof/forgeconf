@@ -1,8 +1,8 @@
 //! Procedural macros for [`forgeconf`](https://docs.rs/forgeconf).
 //!
-//! This crate only exports `#[derive(Config)]`. Depend on `forgeconf`, which
-//! re-exports it next to the `Config` trait; the attribute reference lives on
-//! the derive itself.
+//! This crate exports `#[derive(Config)]` and `#[derive(ToNode)]`. Depend on
+//! `forgeconf`, which re-exports them next to the `Config` and `ToNode`
+//! traits; the attribute reference lives on the derives themselves.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -12,6 +12,7 @@ mod attr;
 mod case;
 mod expand_enum;
 mod expand_struct;
+mod expand_to_node;
 
 use attr::Errors;
 
@@ -86,6 +87,34 @@ use attr::Errors;
 #[proc_macro_derive(Config, attributes(config))]
 pub fn derive_config(input: TokenStream) -> TokenStream {
     let result = syn::parse::<DeriveInput>(input).and_then(|input| expand(&input));
+    match result {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Derives `ToNode`, the inverse of `FromNode`, for a configuration type.
+///
+/// The attributes are the ones `#[derive(Config)]` reads and the same errors
+/// are reported: the keys written are exactly the keys `Config` loads, so a
+/// value written as TOML, JSON or YAML loads back equal. Only `rename`,
+/// `rename_all`, `skip`, `flatten`, `tag` and variant `rename` change what is
+/// written; the rest are accepted and ignored.
+///
+/// - A struct is a table with one entry per field that is not `skip`ped. A
+///   field whose value is absent (`None`) is left out. A `flatten` field's
+///   entries merge into the table. `sensitive` fields are written here; the
+///   writer leaves them out unless asked.
+/// - A newtype struct is its inner value.
+/// - An enum without `tag` writes a unit variant as its key and a data variant
+///   as a table with that one key. With `tag = "t"` every variant is a table
+///   holding `t = key` next to the variant's own entries.
+///
+/// An alias is never written; the variant's primary key is. Generic types and
+/// lifetimes are rejected.
+#[proc_macro_derive(ToNode, attributes(config))]
+pub fn derive_to_node(input: TokenStream) -> TokenStream {
+    let result = syn::parse::<DeriveInput>(input).and_then(|input| expand_to_node::expand(&input));
     match result {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
@@ -388,5 +417,115 @@ mod tests {
         ] {
             assert!(t.contains(needle), "{needle} missing in {t}");
         }
+    }
+
+    fn to_node(source: &str) -> String {
+        let input = syn::parse_str(source).expect("test input parses");
+        compact(
+            &crate::expand_to_node::expand(&input)
+                .expect("expands")
+                .to_string(),
+        )
+    }
+
+    fn to_node_errors(source: &str) -> Vec<String> {
+        let input = syn::parse_str(source).expect("test input parses");
+        let error = crate::expand_to_node::expand(&input).expect_err("expected derive errors");
+        error.into_iter().map(|e| e.to_string()).collect()
+    }
+
+    #[test]
+    fn to_node_struct_expansion_shape() {
+        let t = to_node(
+            r#"
+            #[config(rename_all = "kebab-case")]
+            struct Server {
+                listen_port: u16,
+                #[config(rename = "TOKEN", sensitive)]
+                api_key: String,
+                #[config(flatten)]
+                limits: Limits,
+                #[config(skip)]
+                cache: Vec<u8>,
+            }
+        "#,
+        );
+        for needle in [
+            "impl::forgeconf::ToNodeforServer",
+            "fnto_node(&self)->::forgeconf::ConfigNode",
+            "letmut__table=::forgeconf::Table::new();",
+            "::forgeconf::__private::put(&mut__table,\"listen-port\",\
+             ::forgeconf::ToNode::to_node(&self.listen_port));",
+            "::forgeconf::__private::put(&mut__table,\"TOKEN\",::forgeconf::ToNode::to_node(&self.\
+             api_key));",
+            "::forgeconf::__private::put_flat(&mut__table,::forgeconf::ToNode::to_node(&self.\
+             limits));",
+            "::forgeconf::ConfigNode::table(",
+        ] {
+            assert!(t.contains(needle), "{needle} missing in {t}");
+        }
+        assert!(!t.contains("cache"), "skipped fields are not written: {t}");
+    }
+
+    #[test]
+    fn to_node_newtype_delegates() {
+        let t = to_node("struct Port(#[config(validate = nonzero)] u16);");
+        assert!(t.contains("::forgeconf::ToNode::to_node(&self.0)"), "{t}");
+    }
+
+    #[test]
+    fn to_node_external_enum_shape() {
+        let t = to_node(
+            r#"
+            #[config(rename_all = "snake_case")]
+            enum Backend {
+                InMemory,
+                #[config(alias = "pg")]
+                Postgres { host: String, #[config(skip)] pool: u8 },
+                Redis(String),
+            }
+        "#,
+        );
+        for needle in [
+            "Self::InMemory=>::forgeconf::ConfigNode::scalar(\"in_memory\"),",
+            "Self::Postgres{host:__f0,..}=>::forgeconf::__private::entry(\"postgres\",\
+             ::forgeconf::ConfigNode::table(",
+            "::forgeconf::__private::put(&mut__table,\"host\",::forgeconf::ToNode::to_node(__f0));",
+            "Self::Redis(__value)=>::forgeconf::__private::entry(\"redis\",\
+             ::forgeconf::ToNode::to_node(__value)),",
+        ] {
+            assert!(t.contains(needle), "{needle} missing in {t}");
+        }
+        assert!(!t.contains("\"pg\"") && !t.contains("pool"), "{t}");
+    }
+
+    #[test]
+    fn to_node_tagged_enum_shape() {
+        let t = to_node("#[config(tag = \"type\")] enum E { A, B(u8), C { x: u8 } }");
+        for needle in [
+            "Self::A=>::forgeconf::__private::tagged(\"type\",\"A\",\
+             ::forgeconf::ConfigNode::null()),",
+            "Self::B(__value)=>::forgeconf::__private::tagged(\"type\",\"B\",\
+             ::forgeconf::ToNode::to_node(__value)),",
+            "Self::C{x:__f0,..}=>::forgeconf::__private::tagged(\"type\",\"C\",",
+        ] {
+            assert!(t.contains(needle), "{needle} missing in {t}");
+        }
+    }
+
+    #[test]
+    fn to_node_reports_the_config_attribute_errors() {
+        let has = |source: &str, needle: &str| {
+            let errors = to_node_errors(source);
+            assert!(errors.iter().any(|e| e.contains(needle)), "{needle:?} not in {errors:?}");
+        };
+        has("struct S<T> { a: T }", "`ToNode` cannot be derived for generic types");
+        has("struct S;", "unit structs cannot derive `ToNode`");
+        has("union U { a: u8 }", "unions");
+        has("struct S(u8, u8);", "exactly one field");
+        has("struct S { #[config(default, skip)] a: u8 }", "`default` cannot be combined");
+        has("struct S { a: u8, #[config(rename = \"a\")] b: u8 }", "duplicate key \"a\"");
+        has("enum E { A, #[config(alias = \"A\")] B }", "duplicate variant key");
+        has("enum E {}", "enums without variants");
     }
 }

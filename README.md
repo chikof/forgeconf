@@ -49,7 +49,7 @@ fn main() -> Result<(), forgeconf::ConfigError> {
 - **Types.** Strings, numbers, `bool` (`true/false/1/0/yes/no/on/off`), `Duration` (`30`, `250ms`, `1h30m`), IP and socket addresses, `PathBuf`, `Option`, `Vec`, sets, maps, arrays, and your own structs and enums. Implement [`FromNode`] for anything else.
 - **Validators.** Any `fn(&T) -> Result<(), ConfigError>`, plus `non_empty`, `len`, `range` and `one_of` from [`forgeconf::validators`][validators].
 - **Errors.** One [`ConfigError`] holds every failure, each with its kind, key path (`servers[2].host`) and origin.
-- **Templates.** With the `write` feature, `forgeconf::template::<AppConfig>(FileFormat::Toml)` returns a starter file: every key commented out with its doc comment, default and a `Required.` marker.
+- **Writing.** With the `write` feature, `forgeconf::template::<AppConfig>(FileFormat::Toml)` returns a starter file: every key commented out with its doc comment, default and a `Required.` marker. Add `#[derive(ToNode)]` and `forgeconf::save(&cfg, "config/app.toml")` writes a value back, skipping `sensitive` fields unless you opt in.
 
 ## Features
 
@@ -61,7 +61,7 @@ fn main() -> Result<(), forgeconf::ConfigError> {
 | `yaml`   | no      | YAML (common subset) parser, `.yaml` / `.yml` files        |
 | `dotenv` | no      | `Loader::dotenv(path)` reads a `.env` file                 |
 | `watch`  | no      | `Loader::watch(interval)` polls the files and reloads them |
-| `write`  | no      | `forgeconf::template` generates a commented starter file   |
+| `write`  | no      | `template`, `to_string` and `save` write config files      |
 
 ## Performance
 

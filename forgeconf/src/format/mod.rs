@@ -114,7 +114,7 @@ pub fn from_str<T: FromNode>(input: &str, format: FileFormat) -> Result<T, Confi
     T::from_node_owned(parse_str(input, format)?)
 }
 
-fn infer_from_extension(path: &Path) -> Result<FileFormat, ConfigError> {
+pub(crate) fn infer_from_extension(path: &Path) -> Result<FileFormat, ConfigError> {
     let ext = path.extension().and_then(|ext| ext.to_str());
     if let Some(format) = ext.and_then(FileFormat::from_extension) {
         return Ok(format);
