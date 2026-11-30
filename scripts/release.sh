@@ -41,13 +41,15 @@ TAG="v${VERSION}"
 echo "Preparing release ${TAG}..."
 
 cargo set-version --workspace "${VERSION}"
+# benchmarks/ is its own workspace: its lock names the forgeconf version too.
+cargo update --manifest-path benchmarks/Cargo.toml forgeconf forgeconf_macros
 
 git cliff --config cliff.toml --tag "${TAG}" -o CHANGELOG.md
 
 cargo fmt --all
 cargo test --workspace --all-features
 
-git add CHANGELOG.md Cargo.lock
+git add CHANGELOG.md Cargo.lock benchmarks/Cargo.lock
 git diff --name-only HEAD | grep 'Cargo\.toml' | xargs -r git add
 git diff --cached --name-only | grep 'Cargo\.toml' | xargs -r git add
 
