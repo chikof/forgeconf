@@ -403,12 +403,10 @@ impl Walk {
         };
         let Some(tag) = info.tag_key() else {
             // Externally tagged: one key naming the variant, holding its
-            // payload.
+            // payload. A null payload stays, since the key is the variant.
             return match table.iter().next() {
                 Some((key, node)) if table.len() == 1 => {
-                    let mut out = Vec::with_capacity(1);
-                    self.push(&mut out, key, node, payload_of(key).unwrap_or(Shape::Any));
-                    out
+                    vec![(key.as_str(), self.item(node, payload_of(key).unwrap_or(Shape::Any)))]
                 },
                 _ => self.unordered(table, Shape::Any),
             };

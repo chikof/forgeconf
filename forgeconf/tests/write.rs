@@ -377,6 +377,33 @@ fn json_and_yaml_keep_a_null_map_value() {
     round_trip(&gaps(), FileFormat::Yaml);
 }
 
+#[derive(Config, ToNode, Debug, PartialEq)]
+enum Slot {
+    Filled(Option<u8>),
+}
+
+#[derive(Config, ToNode, Debug, PartialEq)]
+struct Rack {
+    slot: Slot,
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_cannot_hold_a_null_variant_payload() {
+    let err = to_string(&Rack { slot: Slot::Filled(None) }, FileFormat::Toml).unwrap_err();
+    assert_eq!(err.to_string(), "slot.Filled: TOML cannot represent a null value");
+}
+
+#[cfg(any(feature = "json", feature = "yaml"))]
+#[test]
+fn json_and_yaml_keep_a_null_variant_payload() {
+    let rack = Rack { slot: Slot::Filled(None) };
+    #[cfg(feature = "json")]
+    round_trip(&rack, FileFormat::Json);
+    #[cfg(feature = "yaml")]
+    round_trip(&rack, FileFormat::Yaml);
+}
+
 #[derive(Config, ToNode)]
 struct Vault {
     #[config(sensitive)]
