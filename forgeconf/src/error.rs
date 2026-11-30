@@ -68,6 +68,14 @@ pub enum ErrorKind {
         /// The underlying error.
         source: io::Error,
     },
+    /// A file could not be written.
+    #[cfg(feature = "write")]
+    Write {
+        /// The file that failed.
+        path: PathBuf,
+        /// The underlying error.
+        source: io::Error,
+    },
     /// Bad command-line input.
     Cli(String),
     /// The user asked for the help text.
@@ -319,6 +327,10 @@ impl ConfigError {
             ErrorKind::Io { path, source } => {
                 write!(f, "cannot read {}: {source}", path.display())?;
             },
+            #[cfg(feature = "write")]
+            ErrorKind::Write { path, source } => {
+                write!(f, "cannot write {}: {source}", path.display())?;
+            },
             ErrorKind::Help(_) | ErrorKind::Multiple(_) => {},
         }
         if let Some(origin) = &self.0.origin {
@@ -403,6 +415,8 @@ impl std::error::Error for ConfigError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.0.kind {
             ErrorKind::Io { source, .. } => Some(source),
+            #[cfg(feature = "write")]
+            ErrorKind::Write { source, .. } => Some(source),
             _ => None,
         }
     }

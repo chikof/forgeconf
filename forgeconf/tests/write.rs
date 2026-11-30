@@ -337,7 +337,7 @@ fn toml_cannot_hold_a_null_in_an_array() {
     let holes = Holes { items: vec![Some(1), None] };
     let err = to_string(&holes, FileFormat::Toml).unwrap_err();
     assert_eq!(err.path(), "items[1]");
-    assert_eq!(err.to_string(), "items[1]: TOML cannot represent a null inside an array");
+    assert_eq!(err.to_string(), "items[1]: TOML cannot represent a null value");
 }
 
 #[cfg(any(feature = "json", feature = "yaml"))]
@@ -348,6 +348,33 @@ fn json_and_yaml_write_null_in_an_array() {
     round_trip(&holes, FileFormat::Json);
     #[cfg(feature = "yaml")]
     round_trip(&holes, FileFormat::Yaml);
+}
+
+#[derive(Config, ToNode, Debug, PartialEq)]
+struct Gaps {
+    named: std::collections::BTreeMap<String, Option<u8>>,
+}
+
+fn gaps() -> Gaps {
+    Gaps {
+        named: [("a".to_owned(), Some(1)), ("b".to_owned(), None)].into(),
+    }
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_cannot_hold_a_null_map_value() {
+    let err = to_string(&gaps(), FileFormat::Toml).unwrap_err();
+    assert_eq!(err.to_string(), "named.b: TOML cannot represent a null value");
+}
+
+#[cfg(any(feature = "json", feature = "yaml"))]
+#[test]
+fn json_and_yaml_keep_a_null_map_value() {
+    #[cfg(feature = "json")]
+    round_trip(&gaps(), FileFormat::Json);
+    #[cfg(feature = "yaml")]
+    round_trip(&gaps(), FileFormat::Yaml);
 }
 
 #[derive(Config, ToNode)]
@@ -481,12 +508,17 @@ fn writer_format_overrides_the_extension() {
 
 #[cfg(feature = "toml")]
 #[test]
-fn save_reports_a_missing_directory_as_io() {
+fn save_reports_a_missing_directory_as_a_write_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("missing").join("app.toml");
     let err = save(&small(), &path).unwrap_err();
     assert!(
-        matches!(err.kind(), forgeconf::ErrorKind::Io { path: failed, .. } if *failed == path),
+        matches!(err.kind(), forgeconf::ErrorKind::Write { path: failed, .. } if *failed == path),
+        "{err}"
+    );
+    assert!(
+        err.to_string()
+            .starts_with(&format!("cannot write {}: ", path.display())),
         "{err}"
     );
     assert!(names(dir.path()).is_empty());

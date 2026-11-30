@@ -92,9 +92,9 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// TOML has no null, so an array that holds an absent value (a
-    /// `Vec<Option<_>>` with a `None`) is an error naming its path, as is a
-    /// value whose top level is not a table.
+    /// TOML has no null, so an array or map that holds an absent value (a
+    /// `None` in a `Vec<Option<_>>` or a `HashMap<_, Option<_>>`) is an error
+    /// naming its path, as is a value whose top level is not a table.
     pub fn to_string<T: ToNode + FromNode>(
         &self,
         value: &T,
@@ -128,7 +128,7 @@ impl Writer {
     /// # Errors
     ///
     /// An unsupported error when the format cannot be inferred, the errors of
-    /// [`to_string`](Self::to_string), and [`ErrorKind::Io`] when the
+    /// [`to_string`](Self::to_string), and [`ErrorKind::Write`] when the
     /// temporary file cannot be written or renamed.
     pub fn save<T: ToNode + FromNode>(
         &self,
@@ -141,8 +141,9 @@ impl Writer {
             None => infer_from_extension(path)?,
         };
         let text = self.to_string(value, format)?;
-        replace_file(path, text.as_bytes())
-            .map_err(|source| ConfigError::new(ErrorKind::Io { path: path.to_path_buf(), source }))
+        replace_file(path, text.as_bytes()).map_err(|source| {
+            ConfigError::new(ErrorKind::Write { path: path.to_path_buf(), source })
+        })
     }
 }
 
@@ -328,7 +329,15 @@ impl Walk {
         match shape {
             Shape::Struct(info) => self.record(table, info),
             Shape::Enum(info) => self.variant(table, info),
-            Shape::Map(value) => self.unordered(table, value()),
+            Shape::Map(value) => {
+                // An absent map value is an entry of its own: dropping it
+                // would lose the key.
+                let value = value();
+                table
+                    .iter()
+                    .map(|(key, node)| (key.as_str(), self.item(node, value)))
+                    .collect()
+            },
             _ => self.unordered(table, Shape::Any),
         }
     }
@@ -492,12 +501,12 @@ fn toml_table<'a>(
 }
 
 /// A value on one line. Tables become inline tables, which only occur inside
-/// arrays; a null can only be an array item, since tables skip null values.
+/// arrays.
 #[cfg(feature = "toml")]
 fn toml_value(out: &mut String, item: &Item<'_>) -> Result<(), ConfigError> {
     match item {
         Item::Null => {
-            return Err(ConfigError::invalid("TOML cannot represent a null inside an array"));
+            return Err(ConfigError::invalid("TOML cannot represent a null value"));
         },
         Item::Bare(text) if toml_bare(text) => out.push_str(text),
         Item::Bare(text) | Item::Str(text) => push_quoted(out, text),
