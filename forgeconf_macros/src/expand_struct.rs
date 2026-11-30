@@ -43,7 +43,13 @@ impl FieldDef {
     }
 
     fn names(&self) -> impl Iterator<Item = String> + '_ {
-        std::iter::once(self.key.clone()).chain(self.attrs.aliases.iter().map(syn::LitStr::value))
+        std::iter::once(self.key.clone()).chain(
+            self.attrs
+                .aliases
+                .iter()
+                .chain(&self.attrs.renamed_from)
+                .map(syn::LitStr::value),
+        )
     }
 }
 
@@ -82,6 +88,28 @@ pub(crate) fn doc_string(attrs: &[Attribute]) -> Option<String> {
     if lines.is_empty() { None } else { Some(lines.join("\n")) }
 }
 
+// A `renamed_from` key that is already the field's key, an alias or an
+// earlier `renamed_from` is an error; it is dropped so the generic duplicate
+// check does not report it a second time.
+fn drop_repeated_renamed_from(key: &str, attrs: &mut FieldAttrs, errors: &mut Errors) {
+    let mut taken: HashSet<String> = attrs.aliases.iter().map(syn::LitStr::value).collect();
+    taken.insert(key.to_owned());
+    attrs.renamed_from.retain(|lit| {
+        let fresh = taken.insert(lit.value());
+        if !fresh {
+            errors.push(Error::new(
+                lit.span(),
+                format!(
+                    "`renamed_from = \"{}\"` repeats the field's key, an `alias` or another \
+                     `renamed_from`",
+                    lit.value()
+                ),
+            ));
+        }
+        fresh
+    });
+}
+
 pub(crate) fn parse_fields(
     fields: &FieldsNamed,
     rename_all: Option<Case>,
@@ -90,13 +118,14 @@ pub(crate) fn parse_fields(
     let mut out = Vec::new();
     for field in &fields.named {
         let Some(ident) = field.ident.clone() else { continue };
-        let attrs = field_attrs(&field.attrs, false, errors);
+        let mut attrs = field_attrs(&field.attrs, false, errors);
         let plain = ident.unraw().to_string();
         let key = match (&attrs.rename, rename_all) {
             (Some(lit), _) => lit.value(),
             (None, Some(case)) => case.apply_field(&plain),
             (None, None) => plain,
         };
+        drop_repeated_renamed_from(&key, &mut attrs, errors);
         out.push(FieldDef {
             ident,
             ty: field.ty.clone(),
@@ -204,9 +233,29 @@ fn compact(text: &str) -> String {
         (" ]", "]"),
         (" ,", ","),
         (" . ", "."),
+        (" ..= ", "..="),
+        (" ..=", "..="),
+        ("..= ", "..="),
+        (" .. ", ".."),
+        (" ..", ".."),
+        (".. ", ".."),
     ]
     .iter()
     .fold(text.to_owned(), |acc, (from, to)| acc.replace(from, to))
+}
+
+// `validate = EXPR` as source text, without the path to forgeconf's own
+// validators so `forgeconf::validators::range(1..=5)` reads `range(1..=5)`.
+fn validator_text(expr: &Expr) -> String {
+    const PREFIXES: [&str; 4] = [
+        ":: forgeconf::validators::",
+        "::forgeconf::validators::",
+        "forgeconf::validators::",
+        "validators::",
+    ];
+    let text = compact(&expr.to_token_stream().to_string());
+    let rest = PREFIXES.iter().find_map(|prefix| text.strip_prefix(prefix));
+    rest.map_or_else(|| text.clone(), str::to_owned)
 }
 
 fn validate_tokens(field: &FieldDef) -> TokenStream {
@@ -332,9 +381,13 @@ pub(crate) fn field_info(field: &FieldDef) -> TokenStream {
     let ty = &field.ty;
     let attrs = &field.attrs;
     let mut info = quote!(::forgeconf::FieldInfo::new(#key, <#ty as ::forgeconf::FromNode>::shape));
-    if !attrs.aliases.is_empty() {
-        let aliases = &attrs.aliases;
+    if !attrs.aliases.is_empty() || !attrs.renamed_from.is_empty() {
+        let aliases = attrs.aliases.iter().chain(&attrs.renamed_from);
         info = quote!(#info.aliases(&[#(#aliases),*]));
+    }
+    if !attrs.renamed_from.is_empty() {
+        let old = &attrs.renamed_from;
+        info = quote!(#info.renamed_from(&[#(#old),*]));
     }
     if let Some(doc) = &field.docs {
         info = quote!(#info.doc(#doc));
@@ -365,6 +418,13 @@ pub(crate) fn field_info(field: &FieldDef) -> TokenStream {
     };
     if attrs.sensitive {
         info = quote!(#info.sensitive());
+    }
+    if attrs.guarded {
+        info = quote!(#info.guarded());
+    }
+    if !attrs.validators.is_empty() {
+        let texts = attrs.validators.iter().map(validator_text);
+        info = quote!(#info.validators(&[#(#texts),*]));
     }
     if let Some(message) = &attrs.deprecated {
         info = quote!(#info.deprecated(#message));

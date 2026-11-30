@@ -85,6 +85,14 @@ impl StructInfo {
     }
 }
 
+/// Whether tools may change a key without an explicit opt-in.
+#[cfg(any(feature = "write", feature = "inspect"))]
+#[derive(Clone, Copy, Debug)]
+enum Access {
+    Open,
+    Guarded,
+}
+
 /// Description of one struct field.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -101,10 +109,16 @@ pub struct FieldInfo {
     sensitive: bool,
     deprecated: Option<&'static str>,
     flatten: bool,
-    #[cfg(feature = "write")]
+    #[cfg(any(feature = "write", feature = "inspect"))]
     default_literal: Option<&'static str>,
-    #[cfg(feature = "write")]
+    #[cfg(any(feature = "write", feature = "inspect"))]
     optional: fn() -> bool,
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    validators: &'static [&'static str],
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    access: Access,
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    renamed_from: &'static [&'static str],
 }
 
 impl FieldInfo {
@@ -123,10 +137,16 @@ impl FieldInfo {
             sensitive: false,
             deprecated: None,
             flatten: false,
-            #[cfg(feature = "write")]
+            #[cfg(any(feature = "write", feature = "inspect"))]
             default_literal: None,
-            #[cfg(feature = "write")]
+            #[cfg(any(feature = "write", feature = "inspect"))]
             optional: never,
+            #[cfg(any(feature = "write", feature = "inspect"))]
+            validators: &[],
+            #[cfg(any(feature = "write", feature = "inspect"))]
+            access: Access::Open,
+            #[cfg(any(feature = "write", feature = "inspect"))]
+            renamed_from: &[],
         }
     }
 
@@ -181,31 +201,77 @@ impl FieldInfo {
 
     /// Set the default as a config literal valid verbatim in TOML, JSON and
     /// YAML: a JSON-escaped double-quoted string, or a bare number or boolean.
-    /// Discarded unless the `write` feature is on.
+    /// Discarded unless the `write` or `inspect` feature is on.
     #[must_use]
     #[cfg_attr(
-        not(feature = "write"),
-        allow(unused_mut, unused_variables, reason = "only the `write` feature stores it")
+        not(any(feature = "write", feature = "inspect")),
+        allow(unused_mut, unused_variables, reason = "only `write` and `inspect` store it")
     )]
     pub const fn default_literal(mut self, literal: &'static str) -> Self {
-        #[cfg(feature = "write")]
+        #[cfg(any(feature = "write", feature = "inspect"))]
         {
             self.default_literal = Some(literal);
         }
         self
     }
 
-    /// Set whether a missing key still loads. Discarded unless the `write`
-    /// feature is on.
+    /// Set whether a missing key still loads. Discarded unless the `write` or
+    /// `inspect` feature is on.
     #[must_use]
     #[cfg_attr(
-        not(feature = "write"),
-        allow(unused_mut, unused_variables, reason = "only the `write` feature stores it")
+        not(any(feature = "write", feature = "inspect")),
+        allow(unused_mut, unused_variables, reason = "only `write` and `inspect` store it")
     )]
     pub const fn optional(mut self, optional: fn() -> bool) -> Self {
-        #[cfg(feature = "write")]
+        #[cfg(any(feature = "write", feature = "inspect"))]
         {
             self.optional = optional;
+        }
+        self
+    }
+
+    /// Set the source text of each `validate = EXPR`, with any leading
+    /// `forgeconf::validators::` path removed. Discarded unless the `write` or
+    /// `inspect` feature is on.
+    #[must_use]
+    #[cfg_attr(
+        not(any(feature = "write", feature = "inspect")),
+        allow(unused_mut, unused_variables, reason = "only `write` and `inspect` store it")
+    )]
+    pub const fn validators(mut self, texts: &'static [&'static str]) -> Self {
+        #[cfg(any(feature = "write", feature = "inspect"))]
+        {
+            self.validators = texts;
+        }
+        self
+    }
+
+    /// Mark the key as one tools must not change without an explicit opt-in.
+    /// Discarded unless the `write` or `inspect` feature is on.
+    #[must_use]
+    #[cfg_attr(
+        not(any(feature = "write", feature = "inspect")),
+        allow(unused_mut, reason = "only `write` and `inspect` store it")
+    )]
+    pub const fn guarded(mut self) -> Self {
+        #[cfg(any(feature = "write", feature = "inspect"))]
+        {
+            self.access = Access::Guarded;
+        }
+        self
+    }
+
+    /// Set the keys this field was stored under before, which load like
+    /// aliases. Discarded unless the `write` or `inspect` feature is on.
+    #[must_use]
+    #[cfg_attr(
+        not(any(feature = "write", feature = "inspect")),
+        allow(unused_mut, unused_variables, reason = "only `write` and `inspect` store it")
+    )]
+    pub const fn renamed_from(mut self, keys: &'static [&'static str]) -> Self {
+        #[cfg(any(feature = "write", feature = "inspect"))]
+        {
+            self.renamed_from = keys;
         }
         self
     }
@@ -280,23 +346,44 @@ impl FieldInfo {
     }
 
     /// Default value as a config literal.
-    #[cfg(feature = "write")]
+    #[cfg(any(feature = "write", feature = "inspect"))]
     #[cfg_attr(
-        not(any(feature = "toml", feature = "json", feature = "yaml")),
-        allow(dead_code, reason = "only the template renderer reads it")
+        not(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))),
+        allow(dead_code, reason = "read by the template renderer and the inspect module")
     )]
     pub(crate) const fn literal_default(&self) -> Option<&'static str> {
         self.default_literal
     }
 
     /// Whether a missing key loads without error.
-    #[cfg(feature = "write")]
+    #[cfg(any(feature = "write", feature = "inspect"))]
     #[cfg_attr(
-        not(any(feature = "toml", feature = "json", feature = "yaml")),
-        allow(dead_code, reason = "only the template renderer reads it")
+        not(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml"))),
+        allow(dead_code, reason = "read by the template renderer and the inspect module")
     )]
     pub(crate) fn is_optional(&self) -> bool {
         (self.optional)()
+    }
+
+    /// Validator source texts, one per `validate = EXPR`.
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    #[allow(dead_code, reason = "read by the schema, template and edit features")]
+    pub(crate) const fn validator_texts(&self) -> &'static [&'static str] {
+        self.validators
+    }
+
+    /// Whether tools must not change the key without an explicit opt-in.
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    #[allow(dead_code, reason = "read by the schema, template and edit features")]
+    pub(crate) const fn is_guarded(&self) -> bool {
+        matches!(self.access, Access::Guarded)
+    }
+
+    /// Keys given with `renamed_from`.
+    #[cfg(any(feature = "write", feature = "inspect"))]
+    #[allow(dead_code, reason = "read by the schema and edit features")]
+    pub(crate) const fn old_keys(&self) -> &'static [&'static str] {
+        self.renamed_from
     }
 
     /// Whether the value is secret.
@@ -324,7 +411,7 @@ impl FieldInfo {
     }
 }
 
-#[cfg(feature = "write")]
+#[cfg(any(feature = "write", feature = "inspect"))]
 const fn never() -> bool {
     false
 }

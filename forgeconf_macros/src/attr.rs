@@ -7,6 +7,7 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Error, Expr, ExprLit, Lit, LitChar, LitInt, LitStr, Result, Token, token};
 
 use crate::case::Case;
+use crate::hint::unknown_key;
 
 /// Accumulates spanned errors so one derive run reports all of them.
 #[derive(Default)]
@@ -73,6 +74,7 @@ pub(crate) enum DefaultSpec {
 pub(crate) struct FieldAttrs {
     pub rename: Option<LitStr>,
     pub aliases: Vec<LitStr>,
+    pub renamed_from: Vec<LitStr>,
     pub default: Option<DefaultSpec>,
     pub env: Option<LitStr>,
     pub flag: Option<LitStr>,
@@ -81,6 +83,7 @@ pub(crate) struct FieldAttrs {
     pub insensitive: bool,
     pub validators: Vec<Expr>,
     pub sensitive: bool,
+    pub guarded: bool,
     pub deprecated: Option<String>,
     pub skip: bool,
     pub flatten: bool,
@@ -104,8 +107,70 @@ const KEYS: &[&str] = &[
     "deprecated",
     "skip",
     "flatten",
+    "guarded",
+    "renamed_from",
     "tag",
 ];
+
+/// Where an attribute sits: how to name the place in messages and which keys
+/// it accepts.
+struct Place {
+    name: &'static str,
+    description: &'static str,
+    keys: &'static [&'static str],
+}
+
+const STRUCT: Place = Place {
+    name: "struct",
+    description: "a struct",
+    keys: &["file", "env_prefix", "rename_all", "deny_unknown_fields", "validate"],
+};
+
+const NEWTYPE_STRUCT: Place = Place {
+    name: "newtype struct",
+    description: "a newtype struct",
+    keys: &["file"],
+};
+
+const ENUM: Place = Place {
+    name: "enum",
+    description: "an enum",
+    keys: &["rename_all", "tag"],
+};
+
+const VARIANT: Place = Place {
+    name: "variant",
+    description: "a variant",
+    keys: &["rename", "alias"],
+};
+
+const FIELD: Place = Place {
+    name: "field",
+    description: "a field",
+    keys: &[
+        "rename",
+        "alias",
+        "renamed_from",
+        "default",
+        "env",
+        "flag",
+        "short",
+        "skip_cli",
+        "insensitive",
+        "validate",
+        "sensitive",
+        "guarded",
+        "deprecated",
+        "skip",
+        "flatten",
+    ],
+};
+
+const NEWTYPE_FIELD: Place = Place {
+    name: "newtype field",
+    description: "the field of a newtype struct",
+    keys: &["validate"],
+};
 
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools, reason = "one flag per user-facing attribute key")]
@@ -128,6 +193,8 @@ struct Raw {
     deprecated: Option<String>,
     skip: bool,
     flatten: bool,
+    guarded: bool,
+    renamed_from: Vec<LitStr>,
     tag: Option<LitStr>,
 }
 
@@ -288,6 +355,11 @@ impl Raw {
                 no_value(meta)?;
                 self.flatten = true;
             },
+            "guarded" => {
+                no_value(meta)?;
+                self.guarded = true;
+            },
+            "renamed_from" => self.renamed_from.push(lit_str(meta)?),
             "tag" => set_once(&mut self.tag, lit_str(meta)?, meta)?,
             _ => return Err(meta.error("unsupported `config` key")),
         }
@@ -295,7 +367,7 @@ impl Raw {
     }
 }
 
-fn parse_raw(attrs: &[Attribute], errors: &mut Errors) -> Raw {
+fn parse_raw(attrs: &[Attribute], place: &Place, errors: &mut Errors) -> Raw {
     let mut raw = Raw::default();
     for attr in attrs.iter().filter(|a| a.path().is_ident("config")) {
         let mut unknown = Vec::new();
@@ -304,12 +376,11 @@ fn parse_raw(attrs: &[Attribute], errors: &mut Errors) -> Raw {
                 raw.seen.push((key, meta.path.span()));
                 raw.apply(key, &meta)
             } else {
-                unknown.push(meta.error(format!(
-                    "unknown `config` key `{}`",
-                    meta.path
-                        .get_ident()
-                        .map_or_else(|| "<path>".to_owned(), ToString::to_string)
-                )));
+                let found = meta
+                    .path
+                    .get_ident()
+                    .map_or_else(|| "<path>".to_owned(), ToString::to_string);
+                unknown.push(meta.error(unknown_key(&found, place.name, place.keys)));
                 skip_value(meta.input)
             }
         });
@@ -323,22 +394,21 @@ fn parse_raw(attrs: &[Attribute], errors: &mut Errors) -> Raw {
     raw
 }
 
-fn check_allowed(raw: &Raw, allowed: &[&str], place: &str, errors: &mut Errors) {
+fn check_allowed(raw: &Raw, place: &Place, errors: &mut Errors) {
     for (key, span) in &raw.seen {
-        if !allowed.contains(key) {
-            errors.push(Error::new(*span, format!("`{key}` is not allowed on {place}")));
+        if !place.keys.contains(key) {
+            errors.push(Error::new(
+                *span,
+                format!("`{key}` is not allowed on {}", place.description),
+            ));
         }
     }
 }
 
 pub(crate) fn struct_attrs(attrs: &[Attribute], newtype: bool, errors: &mut Errors) -> StructAttrs {
-    let raw = parse_raw(attrs, errors);
-    if newtype {
-        check_allowed(&raw, &["file"], "a newtype struct", errors);
-    } else {
-        let allowed = &["file", "env_prefix", "rename_all", "deny_unknown_fields", "validate"];
-        check_allowed(&raw, allowed, "a struct", errors);
-    }
+    let place = if newtype { &NEWTYPE_STRUCT } else { &STRUCT };
+    let raw = parse_raw(attrs, place, errors);
+    check_allowed(&raw, place, errors);
     StructAttrs {
         files: raw.files,
         env_prefix: raw.env_prefix,
@@ -349,43 +419,28 @@ pub(crate) fn struct_attrs(attrs: &[Attribute], newtype: bool, errors: &mut Erro
 }
 
 pub(crate) fn enum_attrs(attrs: &[Attribute], errors: &mut Errors) -> EnumAttrs {
-    let raw = parse_raw(attrs, errors);
-    check_allowed(&raw, &["rename_all", "tag"], "an enum", errors);
+    let raw = parse_raw(attrs, &ENUM, errors);
+    check_allowed(&raw, &ENUM, errors);
     EnumAttrs { rename_all: raw.rename_all, tag: raw.tag }
 }
 
 pub(crate) fn variant_attrs(attrs: &[Attribute], errors: &mut Errors) -> VariantAttrs {
-    let raw = parse_raw(attrs, errors);
-    check_allowed(&raw, &["rename", "alias"], "a variant", errors);
+    let raw = parse_raw(attrs, &VARIANT, errors);
+    check_allowed(&raw, &VARIANT, errors);
     VariantAttrs { rename: raw.rename, aliases: raw.aliases }
 }
 
 pub(crate) fn field_attrs(attrs: &[Attribute], newtype: bool, errors: &mut Errors) -> FieldAttrs {
-    let raw = parse_raw(attrs, errors);
-    if newtype {
-        check_allowed(&raw, &["validate"], "the field of a newtype struct", errors);
-    } else {
-        let allowed = &[
-            "rename",
-            "alias",
-            "default",
-            "env",
-            "flag",
-            "short",
-            "skip_cli",
-            "insensitive",
-            "validate",
-            "sensitive",
-            "deprecated",
-            "skip",
-            "flatten",
-        ];
-        check_allowed(&raw, allowed, "a field", errors);
+    let place = if newtype { &NEWTYPE_FIELD } else { &FIELD };
+    let raw = parse_raw(attrs, place, errors);
+    check_allowed(&raw, place, errors);
+    if !newtype {
         combine_rules(&raw, errors);
     }
     FieldAttrs {
         rename: raw.rename,
         aliases: raw.aliases,
+        renamed_from: raw.renamed_from,
         default: raw.default,
         env: raw.env,
         flag: raw.flag,
@@ -394,6 +449,7 @@ pub(crate) fn field_attrs(attrs: &[Attribute], newtype: bool, errors: &mut Error
         insensitive: raw.insensitive,
         validators: raw.validators,
         sensitive: raw.sensitive,
+        guarded: raw.guarded,
         deprecated: raw.deprecated,
         skip: raw.skip,
         flatten: raw.flatten,

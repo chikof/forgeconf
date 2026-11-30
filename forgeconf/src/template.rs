@@ -1,7 +1,9 @@
 //! Starter config files rendered from a type's static [`Shape`].
 
+#[cfg(any(feature = "toml", feature = "yaml"))]
 use std::fmt::Write;
 
+use crate::quote::quoted;
 use crate::{EnumInfo, FieldInfo, FileFormat, FromNode, Shape};
 
 enum Entry {
@@ -133,32 +135,6 @@ fn enum_placeholder(info: &EnumInfo) -> String {
 // A sensitive default stays out of the file so the template is safe to commit.
 fn displayed(field: &FieldInfo) -> Option<&'static str> {
     if field.is_sensitive() { None } else { field.literal_default() }
-}
-
-fn quoted(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    push_quoted(&mut out, text);
-    out
-}
-
-/// Append `text` as a double-quoted string with JSON escapes, which TOML,
-/// JSON and YAML all read the same way.
-pub(crate) fn push_quoted(out: &mut String, text: &str) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c < '\u{20}' || c == '\u{7f}' => {
-                let _ = write!(out, "\\u{:04X}", u32::from(c));
-            },
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 /// Whether `name` can stand as an unquoted TOML or YAML key.

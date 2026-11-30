@@ -5,9 +5,9 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crate::format::infer_from_extension;
+use crate::quote::push_quoted;
 #[cfg(any(feature = "toml", feature = "yaml"))]
 use crate::template::bare_key;
-use crate::template::push_quoted;
 use crate::{
     ConfigError,
     ConfigNode,

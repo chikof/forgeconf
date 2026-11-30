@@ -84,6 +84,20 @@ fn key_beats_alias_when_both_present() {
 }
 
 #[derive(Config, Debug, PartialEq)]
+struct Renamed {
+    #[config(renamed_from = "old", guarded, validate = validators::range(1..=65535))]
+    port: u16,
+}
+
+#[test]
+fn renamed_from_key_loads_like_an_alias() {
+    assert_eq!(load::<Renamed>("port = 8080").unwrap(), Renamed { port: 8080 });
+    assert_eq!(load::<Renamed>("old = 7").unwrap(), Renamed { port: 7 });
+    assert_eq!(load::<Renamed>("old = 2\nport = 3").unwrap(), Renamed { port: 3 });
+    assert!(load::<Renamed>("old = 0").is_err());
+}
+
+#[derive(Config, Debug, PartialEq)]
 #[config(rename_all = "kebab-case")]
 struct Kebab {
     listen_port: u16,

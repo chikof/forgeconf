@@ -35,7 +35,9 @@
 //! `cli`, `dotenv`. `watch` reloads on file changes. `write` adds
 //! `template`, which renders a commented starter file from a type's shape,
 //! and `ToNode` with `to_string` and `save`, which write a value back to
-//! TOML, JSON or YAML.
+//! TOML, JSON or YAML. `inspect` describes the config surface for tools and
+//! agents, and `secrets` resolves secret references; both are off by default
+//! and add no cost when off.
 //! The crate has no third-party runtime dependency besides its own
 //! proc-macro crate.
 
@@ -45,15 +47,23 @@ extern crate self as forgeconf;
 #[path = "private.rs"]
 pub mod __private;
 mod duration;
+#[cfg(all(feature = "write", any(feature = "toml", feature = "json", feature = "yaml")))]
+mod edit;
 mod error;
 mod format;
 mod from_node;
 #[cfg(feature = "cli")]
 mod help;
+#[cfg(feature = "inspect")]
+mod inspect;
 mod loader;
 mod merge;
 mod node;
 mod origin;
+#[cfg(any(feature = "write", feature = "inspect"))]
+mod quote;
+#[cfg(feature = "secrets")]
+mod secret;
 mod shape;
 mod source;
 mod suggest;
@@ -74,9 +84,12 @@ pub use error::{ConfigError, ErrorKind, PathSegment, Warning};
 ///
 /// The helper attribute is `config`. Struct attributes: `file`, `env_prefix`,
 /// `rename_all`, `deny_unknown_fields`, `validate`. Field attributes: `rename`,
-/// `alias`, `default`, `env`, `flag`, `short`, `skip_cli`, `insensitive`,
-/// `validate`, `sensitive`, `deprecated`, `skip`, `flatten`. Enums take
-/// `rename_all` and `tag`; variants take `rename` and `alias`. See the
+/// `alias`, `renamed_from`, `default`, `env`, `flag`, `short`, `skip_cli`,
+/// `insensitive`, `validate`, `sensitive`, `guarded`, `deprecated`, `skip`,
+/// `flatten`. `renamed_from = "old"` (repeatable) keeps loading an old key like
+/// an `alias` and records it for tools; `guarded` marks a key tools must not
+/// change without an explicit opt-in. Enums take `rename_all` and `tag`;
+/// variants take `rename` and `alias`. See the
 /// [`forgeconf_macros`](https://docs.rs/forgeconf_macros) crate docs for the
 /// full reference.
 ///

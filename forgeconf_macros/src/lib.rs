@@ -13,6 +13,7 @@ mod case;
 mod expand_enum;
 mod expand_struct;
 mod expand_to_node;
+mod hint;
 
 use attr::Errors;
 
@@ -62,6 +63,12 @@ use attr::Errors;
 ///   `Debug` on such a struct.
 /// - `deprecated` / `deprecated = "message"`: warn when the key is present. The
 ///   default message is `is deprecated`.
+/// - `renamed_from = "old"`: an old key the field was stored under. Repeatable.
+///   It loads like an `alias` and is also recorded for tools that rewrite
+///   config files. It cannot repeat the field's key, an `alias` or another
+///   `renamed_from`.
+/// - `guarded`: a key tools must not change without an explicit opt-in, such as
+///   a path or endpoint other systems depend on.
 /// - `skip`: not loaded, not in the shape; the field is `Default::default()`.
 ///   Cannot be combined with other attributes.
 /// - `flatten`: the field type's keys live at this level. Only `sensitive` may
@@ -163,6 +170,165 @@ mod tests {
 
     fn compact(tokens: &str) -> String {
         tokens.split_whitespace().collect()
+    }
+
+    #[test]
+    fn field_metadata_is_emitted_and_old_keys_load_like_aliases() {
+        let t = compact(
+            &run(r#"
+                struct S {
+                    #[config(
+                        alias = "p",
+                        renamed_from = "old",
+                        guarded,
+                        validate = forgeconf::validators::range(1024..=65535),
+                        validate = ::forgeconf::validators::ensure_https,
+                        validate = validators::non_empty(),
+                        validate = custom_check,
+                    )]
+                    port: u16,
+                    #[config(renamed_from = "gone")]
+                    plain: u8,
+                }
+            "#)
+            .expect("expands"),
+        );
+        for needle in [
+            ".guarded()",
+            ".renamed_from(&[\"old\"])",
+            ".renamed_from(&[\"gone\"])",
+            ".aliases(&[\"p\",\"old\"])",
+            ".validators(&[\"range(1024..=65535)\",\"ensure_https\",\"non_empty()\",\"\
+             custom_check\"])",
+            "::forgeconf::__private::field_validated::<u16>(node,__table,&[\"port\",\"p\",\"old\"\
+             ],false,",
+            "field_or_record::<u8>(&mut__errors,node,__table,&[\"plain\",\"gone\"],false,",
+            "::forgeconf::__private::field_owned_validated::<u16>(&mut__owned,&[\"port\",\"p\",\"\
+             old\"],false,",
+        ] {
+            assert!(t.contains(needle), "{needle} missing in {t}");
+        }
+        let plain = compact(&run("struct S { a: u8 }").expect("expands"));
+        for absent in [".guarded()", ".renamed_from(", ".validators("] {
+            assert!(!plain.contains(absent), "{absent} emitted without its attribute: {plain}");
+        }
+    }
+
+    #[test]
+    fn struct_variant_fields_take_the_new_attributes() {
+        let t = compact(
+            &run("enum E { V { #[config(renamed_from = \"old\", guarded)] a: u8 } }")
+                .expect("expands"),
+        );
+        assert!(t.contains(".renamed_from(&[\"old\"])") && t.contains(".guarded()"), "{t}");
+        assert!(t.contains("&[\"a\",\"old\"]"), "{t}");
+    }
+
+    #[test]
+    fn rejects_renamed_from_that_repeats_a_key() {
+        let repeats = |source: &str| {
+            let errors = errors(source);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].contains("`renamed_from = \"x\"` repeats"), "{errors:?}");
+        };
+        repeats("struct S { #[config(alias = \"x\", renamed_from = \"x\")] a: u8 }");
+        repeats("struct S { #[config(rename = \"x\", renamed_from = \"x\")] a: u8 }");
+        repeats("struct S { #[config(renamed_from = \"x\", renamed_from = \"x\")] a: u8 }");
+        one_error(
+            "struct S { a: u8, #[config(renamed_from = \"a\")] b: u8 }",
+            "duplicate key \"a\"",
+        );
+    }
+
+    #[test]
+    fn guarded_and_renamed_from_follow_the_alias_position_rules() {
+        for key in ["guarded", "renamed_from = \"o\""] {
+            let skipped = format!("struct S {{ #[config({key}, skip)] a: u8 }}");
+            one_error(&skipped, "cannot be combined with `skip`");
+            let flat = format!("struct S {{ #[config({key}, flatten)] a: A }}");
+            one_error(&flat, "cannot be combined with `flatten`");
+            let on_struct = format!("#[config({key})] struct S {{ a: u8 }}");
+            one_error(&on_struct, "not allowed on a struct");
+            let on_enum = format!("#[config({key})] enum E {{ A }}");
+            one_error(&on_enum, "not allowed on an enum");
+            let on_variant = format!("enum E {{ #[config({key})] A }}");
+            one_error(&on_variant, "not allowed on a variant");
+            let on_newtype = format!("struct P(#[config({key})] u8);");
+            one_error(&on_newtype, "newtype struct");
+        }
+        one_error("struct S { #[config(guarded = true)] a: u8 }", "takes no value");
+        one_error("struct S { #[config(renamed_from)] a: u8 }", "expected `=`");
+    }
+
+    #[test]
+    fn to_node_writes_only_the_primary_key() {
+        let t = to_node("struct S { #[config(renamed_from = \"old\", guarded)] a: u8 }");
+        assert!(t.contains("::forgeconf::__private::put(&mut__table,\"a\","), "{t}");
+        assert!(!t.contains("old"), "{t}");
+    }
+
+    fn unknown(source: &str) -> String {
+        errors(source).into_iter().next().expect("an error")
+    }
+
+    #[test]
+    fn unknown_key_names_the_forgeconf_spelling() {
+        let field_keys = "rename, alias, renamed_from, default, env, flag, short, skip_cli, \
+                          insensitive, validate, sensitive, guarded, deprecated, skip, flatten";
+        assert_eq!(
+            unknown("struct S { #[config(default_value = 1)] a: u8 }"),
+            format!(
+                "unknown `config` key `default_value`: use `default = EXPR`; valid field keys: \
+                 {field_keys}"
+            ),
+        );
+        for (key, hint) in [
+            ("long", "use `flag = \"name\"`"),
+            ("help", "use a `///` doc comment"),
+            ("skip_serializing_if", "use `skip`"),
+            ("deserialize_with", "implement `FromNode` (and `ToNode`) for the field type"),
+            ("nested", "nested structs need no attribute"),
+            ("redact", "use `sensitive`"),
+            ("required", "fields are required unless they have `default` or are `Option`"),
+            ("value_parser", "use `validate = EXPR` or implement `FromNode`"),
+            ("hidden", "use `skip_cli`"),
+        ] {
+            let message = unknown(&format!("struct S {{ #[config({key})] a: u8 }}"));
+            assert!(message.contains(&format!("`{key}`: {hint}; valid field keys: ")), "{message}");
+        }
+        let message = unknown("#[config(env_prefix_all = \"A_\")] struct S { a: u8 }");
+        assert!(message.contains("use `env_prefix = \"APP_\"` on the struct; valid struct keys: "));
+        let message = unknown("#[config(untagged)] enum E { A }");
+        assert!(message.contains("not supported, use `tag = \"type\"`"), "{message}");
+        assert!(message.ends_with("valid enum keys: rename_all, tag"), "{message}");
+        let message = unknown("#[config(rename_all_fields = \"x\")] enum E { A }");
+        assert!(message.contains("use `rename_all` on each variant's struct"), "{message}");
+    }
+
+    #[test]
+    fn unknown_key_suggests_the_closest_valid_key() {
+        assert_eq!(
+            unknown("struct S { #[config(sensitve)] a: u8 }")
+                .split(';')
+                .next(),
+            Some("unknown `config` key `sensitve`: did you mean `sensitive`"),
+        );
+        let message = unknown("enum E { #[config(renam = \"x\")] A }");
+        assert_eq!(
+            message,
+            "unknown `config` key `renam`: did you mean `rename`; valid variant keys: rename, \
+             alias"
+        );
+    }
+
+    #[test]
+    fn unknown_key_without_a_hint_lists_the_valid_keys() {
+        assert_eq!(
+            unknown("struct P(#[config(zzzzzz)] u8);"),
+            "unknown `config` key `zzzzzz`: valid newtype field keys: validate"
+        );
+        let message = unknown("struct S { #[config(zzzzzz)] a: u8 }");
+        assert!(!message.contains("did you mean") && message.contains("valid field keys: rename"));
     }
 
     #[test]
